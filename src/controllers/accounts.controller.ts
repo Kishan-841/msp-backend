@@ -109,7 +109,7 @@ export const listPayments = asyncHandler(async (req: Request, res: Response) => 
 });
 
 export const listPurchaseInvoices = asyncHandler(async (req: Request, res: Response) => {
-  const status = z.enum(['UNPAID', 'PARTIALLY_PAID', 'PAID', 'OVERDUE']).optional().parse(req.query.status || undefined);
+  const status = z.enum(['UNPAID', 'PARTIALLY_PAID', 'PAID', 'OVERDUE', 'DUE_SOON']).optional().parse(req.query.status || undefined);
   const bills = await paymentService.listPurchaseInvoices(
     { vendorId: (req.query.vendorId as string) || undefined, search: searchParam(req), status },
     pageParams(req) ?? undefined

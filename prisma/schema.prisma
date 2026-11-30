@@ -264,6 +264,8 @@ model Vendor {
   gstNumber     String?
   state         String?  // GST state code
   products      String[]
+  // Credit period: days we have to pay their invoice (bill date + this = due date)
+  creditDays    Int?
   // Vendor's bank — pre-fills vendor payments
   bankName          String?
   bankAccountName   String?

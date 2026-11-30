@@ -4,6 +4,7 @@ import { sendSuccess } from '../utils/ApiResponse.js';
 import { z } from 'zod';
 import * as dashboard from '../services/dashboard.service.js';
 import { getProfitInsights } from '../services/insights.service.js';
+import { DUE_SOON_DAYS, vendorDues as listVendorDues } from '../services/vendorDues.service.js';
 
 function parseRange(q: unknown): 7 | 14 | 30 | 90 {
   const n = Number(q);
@@ -89,4 +90,8 @@ export const profit = asyncHandler(async (req: Request, res: Response) => {
     to: q.to ? istDay(q.to, true) : undefined,
   });
   sendSuccess(res, data, 'Profit insights retrieved');
+});
+
+export const vendorDues = asyncHandler(async (_req: Request, res: Response) => {
+  sendSuccess(res, { windowDays: DUE_SOON_DAYS, bills: await listVendorDues() }, 'Vendor payments due');
 });

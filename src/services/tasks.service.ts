@@ -5,6 +5,7 @@ import { outstandingOf } from './balance.service.js';
 import { listReadyToInvoice } from './sales.service.js';
 import { listReadyToBill } from './purchaseOrder.service.js';
 import { dueCount } from './followup.service.js';
+import { vendorDuesCount } from './vendorDues.service.js';
 
 // "What's waiting for me" — one count per kind of pending work, per role.
 // Drives the dashboard "Your next steps" panel and the sidebar badges.
@@ -28,6 +29,7 @@ export type TaskKey =
   | 'posToSend' // Sales: confirmed, not sent to vendor
   | 'posToBill' // Accounts: PO sent, vendor invoice not (fully) recorded
   | 'billsToPay' // Accounts: vendor bills with balance
+  | 'vendorPaymentsDue' // Admin / Accounts: unpaid vendor bills due within 10 days or overdue
   | 'dealsToInvoice' // Accounts: customer can be invoiced
   | 'invoicesUnpaid' // Accounts: customer invoices with balance
   | 'followUpsDue'; // quote sent 3+ days ago / customer invoice overdue, not snoozed // Accounts: customer invoices with balance
@@ -42,6 +44,7 @@ const ROLE_TASKS: Record<UserRole, TaskKey[]> = {
     'posToConfirm',
     'posToSend',
     'posToBill',
+    'vendorPaymentsDue',
     'quotesToSend',
     'dealsToInvoice',
     'billsToPay',
@@ -75,7 +78,7 @@ const ROLE_TASKS: Record<UserRole, TaskKey[]> = {
     'posToSend',
     'followUpsDue',
   ],
-  ACCOUNTS: ['posToConfirm', 'posToBill', 'billsToPay', 'dealsToInvoice', 'invoicesUnpaid', 'followUpsDue'],
+  ACCOUNTS: ['vendorPaymentsDue', 'posToConfirm', 'posToBill', 'billsToPay', 'dealsToInvoice', 'invoicesUnpaid', 'followUpsDue'],
 };
 
 export async function getTaskCounts(actor: Actor) {
@@ -123,6 +126,7 @@ export async function getTaskCounts(actor: Actor) {
       return bills.filter((b) => outstandingOf(b.totalAmount, b.adjustmentNotes, b.allocations) > 0).length;
     }),
     count('dealsToInvoice', async () => (await listReadyToInvoice()).length),
+    count('vendorPaymentsDue', () => vendorDuesCount()),
     count('followUpsDue', () => dueCount(actor)),
     count('invoicesUnpaid', () =>
       prisma.salesInvoice.count({ where: { paymentStatus: { not: 'PAID' }, lead: leadVisibility(actor) } })

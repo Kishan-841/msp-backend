@@ -1,3 +1,4 @@
+import { DUE_SOON_DAYS } from './vendorDues.service.js';
 import { prisma } from '../lib/prisma.js';
 import { envelope, startOfTodayIST, type PageParams } from '../utils/paginate.js';
 import { withLock } from '../lib/lock.js';
@@ -248,7 +249,7 @@ export async function listPayments(
 
 /** Vendor bills with what's still owed — for picking a bill to pay */
 export async function listPurchaseInvoices(
-  filters: { vendorId?: string; search?: string; status?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'OVERDUE' } = {},
+  filters: { vendorId?: string; search?: string; status?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'OVERDUE' | 'DUE_SOON' } = {},
   page?: PageParams
 ) {
   const where: Record<string, unknown> = {};
@@ -256,6 +257,11 @@ export async function listPurchaseInvoices(
   if (filters.status === 'OVERDUE') {
     where.paymentStatus = { not: 'PAID' };
     where.dueDate = { lt: startOfTodayIST() };
+  } else if (filters.status === 'DUE_SOON') {
+    // credit period ends within the next 10 days (today included), not yet overdue
+    const today = startOfTodayIST();
+    where.paymentStatus = { not: 'PAID' };
+    where.dueDate = { gte: today, lt: new Date(today.getTime() + (DUE_SOON_DAYS + 1) * 86_400_000) };
   } else if (filters.status) where.paymentStatus = filters.status;
   if (filters.search) {
     const q = { contains: filters.search, mode: 'insensitive' as const };

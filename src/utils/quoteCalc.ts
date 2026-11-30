@@ -9,12 +9,16 @@ export interface QuoteItemInput {
   unit: string; // e.g. Nos
   unitPrice: number; // excl. GST
   gstPercent: number;
+  /** Our expected cost per unit, excl. GST — internal (MSP TL / Admin), never on customer documents */
+  buyingPrice?: number;
 }
 
 export interface QuoteServiceInput {
   description: string; // typed by user, e.g. "Installation by ABC Networks"
   price: number; // excl. GST
   gstPercent: number;
+  /** Our expected cost, excl. GST — internal only */
+  buyingPrice?: number;
 }
 
 export interface QuoteRequirementInput {

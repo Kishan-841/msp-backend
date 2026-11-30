@@ -24,6 +24,8 @@ const vendorSchema = z.object({
   bankAccountName: z.string().trim().optional(),
   bankAccountNumber: optionalAccountNumberField,
   bankIfsc: optionalIfscField,
+  // days we have to pay their invoice; empty = not agreed
+  creditDays: z.number().int('Whole days only').min(0).max(365, 'At most 365 days').nullable().optional(),
 });
 
 const updateVendorSchema = vendorSchema.partial().extend({

@@ -116,12 +116,33 @@ export async function assertAttachmentEntityAccess(
 // Activity entries are kept when they're about money/documents (quote, PO, invoice, payment…).
 const SALES_ONLY_ACTIVITY = /^(Call logged|Meeting scheduled|Minutes of Meeting|Lead sent to MSP TL|Lead pushed for quote)/i;
 
+/**
+ * Quote lines carry our buying price (what we expect to pay) — MSP TL / Admin only. Sales and
+ * Accounts get the quote without it. Customer documents never print it either.
+ */
+export function hideQuoteCosts<T>(actor: Actor, quote: T): T {
+  if (actor.role === 'ADMIN' || actor.role === 'MSP_TL') return quote;
+  const q = quote as { items?: unknown };
+  if (!q || !Array.isArray(q.items)) return quote;
+  const strip = (l: Record<string, unknown>) => {
+    const { buyingPrice: _b, ...rest } = l;
+    return rest;
+  };
+  const items = (q.items as { items?: Record<string, unknown>[]; services?: Record<string, unknown>[] }[]).map((r) => ({
+    ...r,
+    items: (r.items ?? []).map(strip),
+    services: (r.services ?? []).map(strip),
+  }));
+  return { ...(quote as object), items } as T;
+}
+
 /** Trims a lead (as returned by getLeadById / quote.lead) for roles that may not see Sales detail */
 export function redactLeadFor<T extends Record<string, unknown>>(actor: Actor, lead: T): T {
   // the duplicate check compares against all leads — only roles that see all leads get it
   if (actor.role === 'ADMIN' || actor.role === 'MSP_TL') return lead;
   const out: Record<string, unknown> = { ...lead };
   if ('possibleDuplicateIds' in out) out.possibleDuplicateIds = [];
+  if (Array.isArray(out.quotes)) out.quotes = out.quotes.map((q) => hideQuoteCosts(actor, q));
   if (actor.role !== 'ACCOUNTS') return out as T;
   if ('meetings' in out) out.meetings = [];
   if (Array.isArray(out.activityLogs)) {

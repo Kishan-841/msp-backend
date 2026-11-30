@@ -25,6 +25,7 @@ const LABEL: Partial<Record<TaskKey, (n: number) => string>> = {
   posToSend: (n) => `${n} PO${n === 1 ? '' : 's'} to send to vendors`,
   posToBill: (n) => `${n} PO${n === 1 ? '' : 's'} awaiting the vendor invoice`,
   billsToPay: (n) => `${n} vendor bill${n === 1 ? '' : 's'} to pay`,
+  vendorPaymentsDue: (n) => `${n} vendor payment${n === 1 ? '' : 's'} due within 10 days`,
   dealsToInvoice: (n) => `${n} deal${n === 1 ? '' : 's'} to invoice`,
   followUpsDue: (n) => `${n} customer follow-up${n === 1 ? '' : 's'} due`,
 };

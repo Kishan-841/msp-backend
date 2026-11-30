@@ -14,12 +14,14 @@ const quoteItemSchema = z.object({
   unit: z.string().trim().min(1).default('Nos'),
   unitPrice: z.number().nonnegative('Price must be non-negative'),
   gstPercent: z.number().min(0).max(100),
+  buyingPrice: z.number().nonnegative('Buying price must be non-negative').optional(), // internal
 });
 
 const quoteServiceSchema = z.object({
   description: z.string().trim().min(1, 'Service description is required'),
   price: z.number().nonnegative('Price must be non-negative'),
   gstPercent: z.number().min(0).max(100),
+  buyingPrice: z.number().nonnegative('Buying price must be non-negative').optional(), // internal
 });
 
 const requirementSchema = z
@@ -75,7 +77,10 @@ export const getAll = asyncHandler(async (req: Request, res: Response) => {
     limit,
   });
 
-  sendSuccess(res, result, 'Quotes retrieved');
+  const shown = Array.isArray(result)
+    ? result.map((q) => access.hideQuoteCosts(req.user!, q))
+    : { ...result, quotes: result.quotes.map((q) => access.hideQuoteCosts(req.user!, q)) };
+  sendSuccess(res, shown, 'Quotes retrieved');
 });
 
 export const getById = asyncHandler(async (req: Request, res: Response) => {
@@ -84,7 +89,7 @@ export const getById = asyncHandler(async (req: Request, res: Response) => {
   const quote = await quoteService.getQuoteById(id);
   sendSuccess(
     res,
-    quote.lead ? { ...quote, lead: access.redactLeadFor(req.user!, quote.lead) } : quote,
+    access.hideQuoteCosts(req.user!, quote.lead ? { ...quote, lead: access.redactLeadFor(req.user!, quote.lead) } : quote),
     'Quote retrieved'
   );
 });

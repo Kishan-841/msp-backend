@@ -16,6 +16,7 @@ export interface VendorInput {
   bankAccountName?: string;
   bankAccountNumber?: string;
   bankIfsc?: string;
+  creditDays?: number | null; // days we have to pay their invoice
 }
 
 export async function getAllVendors(filters: { search?: string; includeInactive?: boolean } = {}, page?: PageParams) {
@@ -71,6 +72,7 @@ export async function createVendor(data: VendorInput) {
       bankAccountName: data.bankAccountName || null,
       bankAccountNumber: data.bankAccountNumber || null,
       bankIfsc: data.bankIfsc || null,
+      creditDays: data.creditDays ?? null,
     },
   });
 }
@@ -89,6 +91,7 @@ export async function updateVendor(
   if (data.address !== undefined) updateData.address = data.address || null;
   if (data.products !== undefined) updateData.products = data.products;
   if (data.isActive !== undefined) updateData.isActive = data.isActive;
+  if (data.creditDays !== undefined) updateData.creditDays = data.creditDays;
   for (const key of ['bankName', 'bankAccountName', 'bankAccountNumber', 'bankIfsc'] as const) {
     if (data[key] !== undefined) updateData[key] = data[key] || null;
   }

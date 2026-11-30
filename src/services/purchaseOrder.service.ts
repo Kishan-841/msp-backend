@@ -473,7 +473,7 @@ export async function listReadyToBill() {
   const pos = await prisma.purchaseOrder.findMany({
     where: { status: 'SENT_TO_VENDOR' },
     include: {
-      vendor: { select: { id: true, name: true, gstNumber: true } },
+      vendor: { select: { id: true, name: true, gstNumber: true, creditDays: true } },
       lead: { select: { id: true, companyName: true } },
       purchaseInvoices: { select: { items: true } },
     },
@@ -526,7 +526,7 @@ async function createPurchaseInvoiceLocked(
 ) {
   const po = await prisma.purchaseOrder.findUnique({
     where: { id: purchaseOrderId },
-    include: { purchaseInvoices: { select: { items: true } } },
+    include: { purchaseInvoices: { select: { items: true } }, vendor: { select: { creditDays: true } } },
   });
   if (!po) throw new AppError('Purchase order not found.', 404);
   if (po.status !== 'SENT_TO_VENDOR') {
@@ -575,7 +575,12 @@ async function createPurchaseInvoiceLocked(
           vendorInvoiceNumber,
           items: calc.items as unknown as object,
           invoiceDate,
-          dueDate: input.dueDate ? new Date(input.dueDate) : null,
+          // no due date given → bill date + the vendor's credit period
+          dueDate: input.dueDate
+            ? new Date(input.dueDate)
+            : po.vendor.creditDays != null
+              ? new Date(invoiceDate.getTime() + po.vendor.creditDays * 86_400_000)
+              : null,
           taxableAmount: calc.subtotal,
           gstType: po.gstType,
           cgstAmount: calc.cgstAmount,
