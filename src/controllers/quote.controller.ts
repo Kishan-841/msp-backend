@@ -97,33 +97,33 @@ export const getById = asyncHandler(async (req: Request, res: Response) => {
 export const create = asyncHandler(async (req: Request, res: Response) => {
   const data = createQuoteSchema.parse(req.body);
   const quote = await quoteService.createQuote(data, req.user!.id);
-  sendCreated(res, quote, 'Quote created');
+  sendCreated(res, access.hideQuoteCosts(req.user!, quote), 'Quote created');
 });
 
 export const update = asyncHandler(async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const data = updateQuoteSchema.parse(req.body);
   const quote = await quoteService.updateQuote(id, data);
-  sendSuccess(res, quote, 'Quote updated');
+  sendSuccess(res, access.hideQuoteCosts(req.user!, quote), 'Quote updated');
 });
 
 export const submit = asyncHandler(async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const quote = await quoteService.submitQuote(id, req.user!.id);
-  sendSuccess(res, quote, 'Quote submitted for approval');
+  sendSuccess(res, access.hideQuoteCosts(req.user!, quote), 'Quote submitted for approval');
 });
 
 export const approve = asyncHandler(async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const quote = await quoteService.approveQuote(id, req.user!.id);
-  sendSuccess(res, quote, 'Quote approved');
+  sendSuccess(res, access.hideQuoteCosts(req.user!, quote), 'Quote approved');
 });
 
 export const reject = asyncHandler(async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const { reason } = rejectQuoteSchema.parse(req.body);
   const quote = await quoteService.rejectQuote(id, req.user!.id, reason);
-  sendSuccess(res, quote, 'Quote rejected');
+  sendSuccess(res, access.hideQuoteCosts(req.user!, quote), 'Quote rejected');
 });
 
 export const markSent = asyncHandler(async (req: Request, res: Response) => {
@@ -131,7 +131,7 @@ export const markSent = asyncHandler(async (req: Request, res: Response) => {
   const { note } = markSentSchema.parse(req.body ?? {});
   await access.assertQuoteAccess(req.user!, id, 'sales');
   const quote = await quoteService.markQuoteSent(id, req.user!.id, note);
-  sendSuccess(res, quote, 'Quote marked as sent');
+  sendSuccess(res, access.hideQuoteCosts(req.user!, quote), 'Quote marked as sent');
 });
 
 export const markAccepted = asyncHandler(async (req: Request, res: Response) => {
@@ -139,7 +139,7 @@ export const markAccepted = asyncHandler(async (req: Request, res: Response) => 
   const data = markAcceptedSchema.parse(req.body ?? {});
   await access.assertQuoteAccess(req.user!, id, 'sales');
   const quote = await quoteService.markQuoteAccepted(id, req.user!.id, data);
-  sendSuccess(res, quote, 'Quote marked as accepted');
+  sendSuccess(res, access.hideQuoteCosts(req.user!, quote), 'Quote marked as accepted');
 });
 
 export const shareEmail = asyncHandler(async (req: Request, res: Response) => {
@@ -165,5 +165,5 @@ export const getByLead = asyncHandler(async (req: Request, res: Response) => {
   const leadId = String(req.params.leadId);
   await access.assertLeadAccess(req.user!, leadId);
   const quotes = await quoteService.getQuotesByLeadId(leadId);
-  sendSuccess(res, quotes, 'Quotes retrieved');
+  sendSuccess(res, quotes.map((q) => access.hideQuoteCosts(req.user!, q)), 'Quotes retrieved');
 });

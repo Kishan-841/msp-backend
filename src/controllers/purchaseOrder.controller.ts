@@ -36,7 +36,8 @@ export const list = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const ready = asyncHandler(async (req: Request, res: Response) => {
-  let quotes = await poService.listQuotesReadyForPo(req.user!.id, req.user!.role);
+  // buying prices on quote lines are MSP TL / Admin only
+  let quotes = (await poService.listQuotesReadyForPo(req.user!.id, req.user!.role)).map((x) => access.hideQuoteCosts(req.user!, x));
   const q = searchParam(req)?.toLowerCase();
   if (q) quotes = quotes.filter((x) => x.quoteNumber.toLowerCase().includes(q) || x.lead.companyName.toLowerCase().includes(q));
   const p = pageParams(req);
