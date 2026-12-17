@@ -9,6 +9,17 @@ import * as access from '../services/access.service.js';
 const poFields = {
   vendorId: z.uuid('Pick a vendor'),
   buyingRates: z.array(z.number().nonnegative('Buying price must be 0 or more')).optional(),
+  // the quote lines this vendor supplies (and how much of each) — a quote can be split across vendors
+  lines: z
+    .array(
+      z.object({
+        lineIndex: z.number().int().min(0),
+        quantity: z.number().positive('Quantity must be more than 0'),
+        rate: z.number().nonnegative('Buying price must be 0 or more'),
+      })
+    )
+    .min(1, 'Pick at least one line')
+    .optional(),
   deliveryAddress: z.string().trim().optional(),
   expectedDeliveryDate: z.string().trim().optional(),
   notes: z.string().trim().optional(),
@@ -50,7 +61,8 @@ export const getById = asyncHandler(async (req: Request, res: Response) => {
   // Bills, payments and bank accounts are Accounts' business — Sales only needs the PO itself
   if (req.user!.role === 'SALES') {
     const { bankName: _n, bankAccountName: _an, bankAccountNumber: _no, bankIfsc: _i, ...vendor } = po.vendor;
-    sendSuccess(res, { ...po, vendor, purchaseInvoices: [] }, 'Purchase order retrieved');
+    const { margin: _m, dealPos: _d, dealTotals: _t, ...rest } = po;
+    sendSuccess(res, { ...rest, vendor, purchaseInvoices: [] }, 'Purchase order retrieved');
     return;
   }
   sendSuccess(res, po, 'Purchase order retrieved');
@@ -70,6 +82,18 @@ export const create = asyncHandler(async (req: Request, res: Response) => {
 export const update = asyncHandler(async (req: Request, res: Response) => {
   const po = await poService.updatePurchaseOrder(String(req.params.id), updateSchema.parse(req.body));
   sendSuccess(res, po, 'Purchase order updated');
+});
+
+/** What's still to order on a quote, line by line (for the PO form); ?excludePo= when editing one */
+export const quoteLines = asyncHandler(async (req: Request, res: Response) => {
+  const quoteId = String(req.params.quoteId);
+  await access.assertQuoteAccess(req.user!, quoteId);
+  const exclude = typeof req.query.excludePo === 'string' ? req.query.excludePo : undefined;
+  sendSuccess(res, await poService.quoteOrderStatus(quoteId, exclude), 'Quote lines retrieved');
+});
+
+export const remove = asyncHandler(async (req: Request, res: Response) => {
+  sendSuccess(res, await poService.deletePurchaseOrder(String(req.params.id), req.user!.id), 'Purchase order deleted');
 });
 
 export const submit = asyncHandler(async (req: Request, res: Response) => {

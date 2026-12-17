@@ -1,9 +1,11 @@
 import type { QuoteRequirement } from './quoteCalc.js';
 
 // A PO line is a quote line with the vendor's buying rate. Lines are always rebuilt from
-// the quote on the server; the client only sends buying rates. customerRate is the quote
-// price, kept for internal reference — the vendor document never shows it.
+// the quote on the server; the client only picks lines, quantities and buying rates.
+// customerRate is the quote price, kept for internal reference — the vendor never sees it.
+// A quote's lines can be split across several POs (one per vendor), even one line's quantity.
 export interface PoLine {
+  quoteLineIndex?: number; // which quote line (quoteLines order); old POs: its position
   kind: 'ITEM' | 'SERVICE';
   requirement: string;
   description: string;
@@ -111,4 +113,56 @@ export function computePo(
     ...sumGstSplit(items, gstType),
     totalAmount: round2(subtotal + gstAmount),
   };
+}
+
+/** The quote line a PO line came from (POs made before splitting carried every line, in order) */
+export const quoteLineOf = (line: PoLine, position: number) => line.quoteLineIndex ?? position;
+
+/** How much of each quote line is already on POs (optionally not counting one PO) */
+export function orderedQuantities(
+  lineCount: number,
+  pos: { id: string; items: unknown }[],
+  excludePoId?: string
+): number[] {
+  const ordered = new Array(lineCount).fill(0);
+  for (const po of pos) {
+    if (po.id === excludePoId) continue;
+    (po.items as PoLine[]).forEach((l, i) => {
+      const idx = quoteLineOf(l, i);
+      if (idx >= 0 && idx < lineCount) ordered[idx] = round2(ordered[idx] + l.quantity);
+    });
+  }
+  return ordered;
+}
+
+export interface PoPick {
+  lineIndex: number; // quote line
+  quantity: number; // how much of it this vendor supplies
+  rate: number; // buying rate per unit, excl. GST
+}
+
+/** A PO for some of a quote's lines (and quantities), at the vendor's buying rates */
+export function computePoLines(requirements: QuoteRequirement[], picks: PoPick[], gstType: GstType) {
+  const base = quoteLines(requirements);
+  const items: PoLine[] = picks.map((p) => {
+    const line = base[p.lineIndex];
+    if (!line) throw new Error(`Line ${p.lineIndex + 1} is not on the quote`);
+    const rate = round2(p.rate || 0);
+    const quantity = round2(p.quantity);
+    const taxableAmount = round2(quantity * rate);
+    const gstAmount = round2((taxableAmount * line.gstPercent) / 100);
+    return {
+      ...line,
+      quoteLineIndex: p.lineIndex,
+      quantity,
+      rate,
+      customerRate: line.rate,
+      taxableAmount,
+      gstAmount,
+      total: round2(taxableAmount + gstAmount),
+    };
+  });
+  const subtotal = round2(items.reduce((a, l) => a + l.taxableAmount, 0));
+  const gstAmount = round2(items.reduce((a, l) => a + l.gstAmount, 0));
+  return { items, gstType, subtotal, ...sumGstSplit(items, gstType), totalAmount: round2(subtotal + gstAmount) };
 }

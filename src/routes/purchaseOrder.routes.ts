@@ -10,11 +10,13 @@ router.use(authenticate);
 // Accounts then records the vendor's invoice (PINV) → pays it
 router.get('/', poController.list);
 router.get('/ready', poController.ready);
+router.get('/quote/:quoteId/lines', poController.quoteLines); // what's left to order on a quote
 router.get('/:id', poController.getById);
 router.get('/:id/document', poController.document); // print/PDF — same HTML as the vendor email
 
 router.post('/', authorize('MSP_TL'), poController.create);
 router.put('/:id', authorize('MSP_TL'), poController.update);
+router.delete('/:id', authorize('MSP_TL'), poController.remove); // draft / sent-back only
 router.patch('/:id/submit', authorize('MSP_TL'), poController.submit);
 
 router.patch('/:id/confirm', authorize('ACCOUNTS'), poController.confirm);

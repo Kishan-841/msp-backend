@@ -254,7 +254,7 @@ const GROUPS: Group[] = [
   ),
   quoteGroup(
     { key: 'acceptedNoPo', label: 'Customer accepted, no PO', hint: 'Create the PO to the vendor.', roles: TL_ADMIN },
-    () => ({ status: 'ACCEPTED', purchaseOrder: null }),
+    () => ({ status: 'ACCEPTED', purchaseOrders: { none: {} } }),
     'acceptedAt',
     { link: () => '/purchase-orders?tab=ready' }
   ),

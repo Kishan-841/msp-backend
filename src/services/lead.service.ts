@@ -6,6 +6,7 @@ import { createMeeting } from './meeting.service.js';
 import { leadVisibility } from './access.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import type { LeadCategory, LeadStatus, UserRole } from '../generated/prisma/client.js';
+import { withHistory } from './quote.service.js';
 
 const userSelect = {
   id: true,
@@ -122,7 +123,10 @@ export async function getLeadById(id: string) {
       mspTl: { select: userSelect },
       meetings: true,
       quoteRequestedBy: { select: userSelect },
-      quotes: { orderBy: { createdAt: 'desc' } },
+      quotes: {
+        orderBy: { createdAt: 'desc' },
+        include: { versions: { orderBy: { version: 'desc' } }, createdBy: { select: { name: true } } },
+      },
       integrationClient: { select: { name: true } },
       purchaseOrders: {
         orderBy: { createdAt: 'desc' },
@@ -153,7 +157,8 @@ export async function getLeadById(id: string) {
     throw new AppError('Lead not found.', 404);
   }
 
-  return lead;
+  // every quote carries its version history (a never-revised quote shows its content as v1)
+  return { ...lead, quotes: lead.quotes.map(withHistory) };
 }
 
 export async function createLead(
@@ -168,6 +173,8 @@ export async function createLead(
     customerGstin?: string;
     customerState?: string;
     billingAddress?: string;
+    shippingAddress?: string;
+    generatedBy?: string;
   },
   userId: string,
   userRole: UserRole
@@ -193,6 +200,8 @@ export async function createLead(
       customerGstin: gst.gstin,
       customerState: gst.state,
       billingAddress: data.billingAddress || null,
+      shippingAddress: data.shippingAddress || null,
+      generatedBy: data.generatedBy || null,
       source: 'MANUAL',
       status: selfAssign ? 'ASSIGNED' : applyCategorization ? 'CATEGORIZED' : 'NEW',
       createdById: userId,
@@ -256,6 +265,8 @@ export async function updateLead(
     customerGstin?: string;
     customerState?: string;
     billingAddress?: string;
+    shippingAddress?: string;
+    generatedBy?: string;
   },
   userId: string,
   userRole: UserRole
@@ -267,11 +278,11 @@ export async function updateLead(
 
   // Accounts may only correct the customer's tax details (needed for invoicing)
   if (userRole === 'ACCOUNTS') {
-    const changed = (['companyName', 'contactPerson', 'phone', 'email', 'notes'] as const).filter(
+    const changed = (['companyName', 'contactPerson', 'phone', 'email', 'notes', 'generatedBy'] as const).filter(
       (k) => data[k] !== undefined && (data[k] || null) !== (existing[k] || null)
     );
     if (changed.length || data.category !== undefined || data.subcategory !== undefined) {
-      throw new AppError('Accounts can only update the customer GSTIN, state and billing address.', 403);
+      throw new AppError('Accounts can only update the customer GSTIN, state and billing / shipping address.', 403);
     }
   }
 
@@ -282,6 +293,8 @@ export async function updateLead(
   if (data.email !== undefined) updateData.email = data.email;
   if (data.notes !== undefined) updateData.notes = data.notes;
   if (data.billingAddress !== undefined) updateData.billingAddress = data.billingAddress || null;
+  if (data.shippingAddress !== undefined) updateData.shippingAddress = data.shippingAddress || null;
+  if (data.generatedBy !== undefined) updateData.generatedBy = data.generatedBy || null;
   if (data.customerGstin !== undefined || data.customerState !== undefined) {
     const gst = resolveGstDetails(
       data.customerGstin ?? existing.customerGstin,

@@ -13,7 +13,7 @@ export async function vendorDues(windowDays = DUE_SOON_DAYS) {
   const today = startOfTodayIST();
   const until = new Date(today.getTime() + (windowDays + 1) * DAY); // through the end of the last day
   const bills = await prisma.purchaseInvoice.findMany({
-    where: { paymentStatus: { not: 'PAID' }, dueDate: { not: null, lt: until } },
+    where: { paymentStatus: { not: 'PAID' }, approvalStatus: { in: ['NOT_NEEDED', 'APPROVED'] }, dueDate: { not: null, lt: until } },
     select: {
       id: true,
       billNumber: true,
@@ -38,7 +38,7 @@ export async function vendorDues(windowDays = DUE_SOON_DAYS) {
     .filter((b) => b.outstanding > 0.005);
 }
 
-/** To-do / sidebar badge: due within the window, not yet overdue (overdue bills are counted as overdue) */
+/** To-do / sidebar badge: unpaid vendor invoices due within the window, or already overdue */
 export async function vendorDuesCount() {
-  return (await vendorDues()).filter((b) => b.daysLeft >= 0).length;
+  return (await vendorDues()).length;
 }

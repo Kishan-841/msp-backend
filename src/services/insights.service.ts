@@ -33,7 +33,7 @@ export async function getProfitInsights(range: { from?: Date; to?: Date } = {}) 
       subtotal: true,
       acceptedAt: true,
       lead: { select: { id: true, companyName: true, category: true, status: true } },
-      purchaseOrder: {
+      purchaseOrders: {
         select: {
           id: true,
           poNumber: true,
@@ -61,16 +61,18 @@ export async function getProfitInsights(range: { from?: Date; to?: Date } = {}) 
   });
 
   const deals = quotes.map((q) => {
-    const po = q.purchaseOrder;
+    // a quote's lines may be bought from several vendors — one PO each
+    const pos = q.purchaseOrders;
     const sell = round2(q.subtotal);
-    const buy = po ? round2(po.subtotal) : null;
+    const buy = pos.length ? round2(pos.reduce((a, p) => a + p.subtotal, 0)) : null;
+    const bills = pos.flatMap((p) => p.purchaseInvoices);
     const invoiced = round2(q.salesInvoices.reduce((a, i) => a + netTaxable(i.subtotal, i.adjustmentNotes), 0));
     const vendorBilled = round2(
-      (po?.purchaseInvoices ?? []).reduce((a, b) => a + netTaxable(b.taxableAmount, b.adjustmentNotes), 0)
+      bills.reduce((a, b) => a + netTaxable(b.taxableAmount, b.adjustmentNotes), 0)
     );
     const cashIn = round2(q.salesInvoices.reduce((a, i) => a + i.allocations.reduce((s, x) => s + x.amount, 0), 0));
     const cashOut = round2(
-      (po?.purchaseInvoices ?? []).reduce((a, b) => a + b.allocations.reduce((s, x) => s + x.amount, 0), 0)
+      bills.reduce((a, b) => a + b.allocations.reduce((s, x) => s + x.amount, 0), 0)
     );
     const margin = buy === null ? null : round2(sell - buy);
     return {
@@ -81,7 +83,9 @@ export async function getProfitInsights(range: { from?: Date; to?: Date } = {}) 
       customer: { id: q.lead.id, name: q.lead.companyName },
       category: q.lead.category,
       leadStatus: q.lead.status,
-      po: po ? { id: po.id, poNumber: po.poNumber, status: po.status, vendor: po.vendor } : null,
+      // first PO kept as `po` for older screens; `pos` has them all (with each one's buying value)
+      po: pos[0] ? { id: pos[0].id, poNumber: pos[0].poNumber, status: pos[0].status, vendor: pos[0].vendor } : null,
+      pos: pos.map((p) => ({ id: p.id, poNumber: p.poNumber, status: p.status, vendor: p.vendor, buy: round2(p.subtotal) })),
       sell,
       buy,
       margin,
@@ -166,11 +170,12 @@ export async function getProfitInsights(range: { from?: Date; to?: Date } = {}) 
   // Vendors by spend (buying value of POs in range)
   const vend = new Map<string, { id: string; name: string; pos: number; spend: number }>();
   for (const d of costed) {
-    if (!d.po) continue;
-    const v = vend.get(d.po.vendor.id) ?? { ...d.po.vendor, pos: 0, spend: 0 };
-    v.pos++;
-    v.spend += d.buy ?? 0;
-    vend.set(d.po.vendor.id, v);
+    for (const p of d.pos) {
+      const v = vend.get(p.vendor.id) ?? { ...p.vendor, pos: 0, spend: 0 };
+      v.pos++;
+      v.spend += p.buy;
+      vend.set(p.vendor.id, v);
+    }
   }
   const vendors = [...vend.values()].map((v) => ({ ...v, spend: round2(v.spend) })).sort((a, b) => b.spend - a.spend);
 

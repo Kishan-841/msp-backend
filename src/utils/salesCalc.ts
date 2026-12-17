@@ -11,7 +11,8 @@ export interface InvoiceLine {
   hsnCode?: string;
   quantity: number;
   unit: string;
-  rate: number; // selling rate, excl. GST
+  rate: number; // selling rate, excl. GST (vendor bills: the rate the vendor billed)
+  poRate?: number; // vendor bills: the PO's buying rate, when the vendor billed a different one
   gstPercent: number;
   taxableAmount: number;
   gstAmount: number;
@@ -52,11 +53,15 @@ export function quoteInvoiceLines(requirements: QuoteRequirement[]): InvoiceLine
 /** Invoice lines for the requested quantities of quote lines */
 export function invoiceLines(
   allLines: InvoiceLine[],
-  billed: { lineIndex: number; quantity: number }[],
+  billed: { lineIndex: number; quantity: number; rate?: number }[],
   gstType: GstType
 ) {
-  const items = billed.map(({ lineIndex, quantity }) => {
+  const items = billed.map(({ lineIndex, quantity, rate }) => {
     const line = allLines[lineIndex];
+    // a vendor may bill a different rate than the PO's — kept with the PO rate beside it
+    if (rate !== undefined && Math.abs(rate - line.rate) > 0.005) {
+      return priced({ ...line, quantity, rate: round2(rate), poRate: line.rate });
+    }
     return priced({ ...line, quantity });
   });
   return { items, ...totals(items, gstType) };

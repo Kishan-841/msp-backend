@@ -4,7 +4,7 @@ import { asyncHandler } from '../middleware/asyncHandler.js';
 import { clampLimit } from '../utils/paginate.js';
 import { sendSuccess, sendCreated } from '../utils/ApiResponse.js';
 import * as leadService from '../services/lead.service.js';
-import { optionalGstinField, optionalStateField } from '../utils/gst.js';
+import { optionalGstinField, optionalStateField, isValidGstin } from '../utils/gst.js';
 import * as access from '../services/access.service.js';
 
 const LeadCategoryEnum = z.enum(['HARDWARE', 'SOFTWARE']);
@@ -40,9 +40,17 @@ const createLeadSchema = z.object({
   notes: z.string().optional(),
   category: LeadCategoryEnum.optional(),
   subcategory: subcategoriesField.optional(),
-  customerGstin: optionalGstinField,
+  // required on every new lead entered here (leads from the integration API may arrive without them)
+  customerGstin: z
+    .string({ error: 'Customer GSTIN is required' })
+    .trim()
+    .toUpperCase()
+    .min(1, 'Customer GSTIN is required')
+    .refine(isValidGstin, 'Invalid GSTIN (e.g. 27ABCDE1234F1Z5)'),
   customerState: optionalStateField,
-  billingAddress: z.string().trim().optional(),
+  billingAddress: z.string({ error: 'Billing address is required' }).trim().min(1, 'Billing address is required'),
+  shippingAddress: z.string({ error: 'Shipping address is required' }).trim().min(1, 'Shipping address is required'),
+  generatedBy: z.string().trim().max(120, 'At most 120 characters').optional(), // who brought the lead in
 });
 
 const updateLeadSchema = z.object({
@@ -56,6 +64,8 @@ const updateLeadSchema = z.object({
   customerGstin: optionalGstinField,
   customerState: optionalStateField,
   billingAddress: z.string().trim().optional(),
+  shippingAddress: z.string().trim().optional(),
+  generatedBy: z.string().trim().max(120, 'At most 120 characters').optional(),
 });
 
 const categorizeSchema = z.object({

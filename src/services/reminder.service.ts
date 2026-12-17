@@ -10,6 +10,7 @@ import { getTaskCounts, type TaskKey } from './tasks.service.js';
 
 const LABEL: Partial<Record<TaskKey, (n: number) => string>> = {
   quotesToApprove: (n) => `${n} quote${n === 1 ? '' : 's'} to approve`,
+  billsToApprove: (n) => `${n} vendor invoice${n === 1 ? '' : 's'} above the PO rate to approve`,
   toCategorize: (n) => `${n} lead${n === 1 ? '' : 's'} to categorize`,
   toAssign: (n) => `${n} lead${n === 1 ? '' : 's'} to assign`,
   callbacksDue: (n) => `${n} callback${n === 1 ? '' : 's'} due`,
@@ -25,7 +26,7 @@ const LABEL: Partial<Record<TaskKey, (n: number) => string>> = {
   posToSend: (n) => `${n} PO${n === 1 ? '' : 's'} to send to vendors`,
   posToBill: (n) => `${n} PO${n === 1 ? '' : 's'} awaiting the vendor invoice`,
   billsToPay: (n) => `${n} vendor bill${n === 1 ? '' : 's'} to pay`,
-  vendorPaymentsDue: (n) => `${n} vendor payment${n === 1 ? '' : 's'} due within 10 days`,
+  vendorPaymentsDue: (n) => `${n} vendor payment${n === 1 ? '' : 's'} due within 10 days or overdue`,
   dealsToInvoice: (n) => `${n} deal${n === 1 ? '' : 's'} to invoice`,
   followUpsDue: (n) => `${n} customer follow-up${n === 1 ? '' : 's'} due`,
 };

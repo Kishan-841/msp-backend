@@ -43,6 +43,12 @@ async function invoiceFor(direction: PaymentDirection, invoiceId: string, partyI
   const b = await purchaseInvoiceBalance(invoiceId).catch(() => null);
   if (!b) throw new AppError('Vendor bill not found.', 404);
   if (b.invoice.vendorId !== partyId) throw new AppError('That bill belongs to a different vendor.', 400);
+  if (b.invoice.approvalStatus === 'PENDING') {
+    throw new AppError(`${b.invoice.billNumber} is billed above the PO rate and waits for Admin approval — it can be paid once approved.`, 400);
+  }
+  if (b.invoice.approvalStatus === 'REJECTED') {
+    throw new AppError(`${b.invoice.billNumber} was rejected by Admin — record the vendor's corrected invoice instead.`, 400);
+  }
   return { ...b, number: b.invoice.billNumber, taxable: b.invoice.taxableAmount };
 }
 
@@ -249,7 +255,7 @@ export async function listPayments(
 
 /** Vendor bills with what's still owed — for picking a bill to pay */
 export async function listPurchaseInvoices(
-  filters: { vendorId?: string; search?: string; status?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'OVERDUE' | 'DUE_SOON' } = {},
+  filters: { vendorId?: string; search?: string; status?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'OVERDUE' | 'DUE_SOON' | 'AWAITING_APPROVAL' } = {},
   page?: PageParams
 ) {
   const where: Record<string, unknown> = {};
@@ -257,11 +263,14 @@ export async function listPurchaseInvoices(
   if (filters.status === 'OVERDUE') {
     where.paymentStatus = { not: 'PAID' };
     where.dueDate = { lt: startOfTodayIST() };
+  } else if (filters.status === 'AWAITING_APPROVAL') {
+    where.approvalStatus = 'PENDING';
   } else if (filters.status === 'DUE_SOON') {
-    // credit period ends within the next 10 days (today included), not yet overdue
+    // credit period ends within the next 10 days (today included) — or has already ended
     const today = startOfTodayIST();
     where.paymentStatus = { not: 'PAID' };
-    where.dueDate = { gte: today, lt: new Date(today.getTime() + (DUE_SOON_DAYS + 1) * 86_400_000) };
+    where.approvalStatus = { in: ['NOT_NEEDED', 'APPROVED'] };
+    where.dueDate = { lt: new Date(today.getTime() + (DUE_SOON_DAYS + 1) * 86_400_000) };
   } else if (filters.status) where.paymentStatus = filters.status;
   if (filters.search) {
     const q = { contains: filters.search, mode: 'insensitive' as const };

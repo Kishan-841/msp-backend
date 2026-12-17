@@ -6,12 +6,13 @@ import { activeUserIds, notifyUsers } from './notification.service.js';
 import { sendEmail } from './mailer.service.js';
 import type { PurchaseOrderStatus, UserRole } from '../generated/prisma/client.js';
 import type { QuoteRequirement } from '../utils/quoteCalc.js';
-import { computePo, gstTypeFor, quoteLines, splitGst, type PoLine } from '../utils/poCalc.js';
+import { computePoLines, gstTypeFor, orderedQuantities, quoteLines, splitGst, type PoLine, type PoPick } from '../utils/poCalc.js';
 import { renderPoDocument } from '../utils/poDocument.js';
 import { billedQuantities, outstandingOf } from './balance.service.js';
 import { invoiceLines, type InvoiceLine } from '../utils/salesCalc.js';
 import { createWithDailyNumber, createWithFyNumber } from '../utils/docNumber.js';
 import { withLock } from '../lib/lock.js';
+import { recordEvent } from './audit.service.js';
 
 const userSelect = { id: true, name: true, email: true, role: true } as const;
 
@@ -46,7 +47,10 @@ const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 export interface PoInput {
   vendorId: string;
-  buyingRates?: number[]; // one per quote line; 0 until MSP TL enters them
+  /** the quote lines (and how much of each) this vendor supplies, with buying rates */
+  lines?: PoPick[];
+  /** older clients: one buying rate per quote line — means "every line still open" */
+  buyingRates?: number[];
   deliveryAddress?: string;
   expectedDeliveryDate?: string;
   notes?: string;
@@ -104,34 +108,157 @@ export async function listPurchaseOrders(
     },
     orderBy: { createdAt: 'desc' as const },
   };
-  if (!page) return prisma.purchaseOrder.findMany(args);
+  // each row: its margin (not for Sales) and how many vendors' POs share its quote
+  const decorate = async <T extends { quoteId: string; items: unknown }>(rows: T[]) => {
+    const counts = await prisma.purchaseOrder.groupBy({
+      by: ['quoteId'],
+      where: { quoteId: { in: [...new Set(rows.map((r) => r.quoteId))] } },
+      _count: { _all: true },
+    });
+    const byQuote = new Map(counts.map((c) => [c.quoteId, c._count._all]));
+    return rows.map((r) => ({
+      ...r,
+      vendorsOnQuote: byQuote.get(r.quoteId) ?? 1,
+      ...(userRole === 'SALES' ? {} : { margin: poMargin(r.items) }),
+    }));
+  };
+  if (!page) return decorate(await prisma.purchaseOrder.findMany(args));
   const [items, total] = await Promise.all([
     prisma.purchaseOrder.findMany({ ...args, skip: page.skip, take: page.limit }),
     prisma.purchaseOrder.count({ where: scoped }),
   ]);
-  return envelope(items, total, page);
+  return envelope(await decorate(items), total, page);
 }
 
 /** Accepted quotes that don't have a PO yet — MSP TL's "to create" list */
+/**
+ * Accepted quotes with lines (or quantities) not yet on a PO — MSP TL's "to create" list. A
+ * quote stays here until every line is ordered, so a second vendor's PO can follow the first.
+ */
 export async function listQuotesReadyForPo(userId: string, userRole: UserRole) {
-  return prisma.quote.findMany({
+  const quotes = await prisma.quote.findMany({
     where: {
       status: 'ACCEPTED',
-      purchaseOrder: null,
       lead: { droppedAt: null, ...(userRole === 'SALES' ? { assignedToId: userId } : {}) },
     },
     include: {
       lead: { select: { id: true, companyName: true, contactPerson: true, assignedTo: { select: userSelect } } },
+      purchaseOrders: { select: { id: true, poNumber: true, status: true, items: true, vendor: { select: { name: true } } } },
     },
     orderBy: { acceptedAt: 'asc' },
   });
+  return quotes
+    .map(({ purchaseOrders, ...q }) => {
+      const lines = quoteLines(q.items as unknown as QuoteRequirement[]);
+      const ordered = orderedQuantities(lines.length, purchaseOrders);
+      const openLines = lines.filter((l, i) => round2(l.quantity - ordered[i]) > 0).length;
+      return {
+        ...q,
+        totalLines: lines.length,
+        openLines,
+        purchaseOrders: purchaseOrders.map(({ items: _i, ...po }) => po),
+      };
+    })
+    .filter((q) => q.openLines > 0);
+}
+
+/** What's left to order on a quote, per quote line (for the PO form) */
+export async function quoteOrderStatus(quoteId: string, excludePoId?: string) {
+  const quote = await prisma.quote.findUnique({
+    where: { id: quoteId },
+    include: { purchaseOrders: { select: { id: true, poNumber: true, status: true, items: true, vendor: { select: { name: true } } } } },
+  });
+  if (!quote) throw new AppError('Quote not found.', 404);
+  const lines = quoteLines(quote.items as unknown as QuoteRequirement[]);
+  const ordered = orderedQuantities(lines.length, quote.purchaseOrders, excludePoId);
+  return {
+    lines: lines.map((l, i) => ({ ...l, lineIndex: i, ordered: ordered[i], remaining: round2(l.quantity - ordered[i]) })),
+    purchaseOrders: quote.purchaseOrders
+      .filter((po) => po.id !== excludePoId)
+      .map((po) => ({ id: po.id, poNumber: po.poNumber, status: po.status, vendor: po.vendor.name })),
+  };
+}
+
+const PO_STAGES = ['CUSTOMER_ACCEPTED', 'PO_PENDING_ACCOUNTS', 'PO_CONFIRMED', 'PO_SENT'] as const;
+
+/**
+ * The lead's stage follows its POs: it moves on only when every accepted line of the current
+ * order is on a PO, and then as far as the slowest PO (pending Accounts → confirmed → sent).
+ * Leads already invoiced / closed are left alone.
+ */
+export async function refreshLeadPoStage(leadId: string) {
+  const lead = await prisma.lead.findUnique({
+    where: { id: leadId },
+    select: {
+      status: true,
+      orderNo: true,
+      quotes: { where: { status: 'ACCEPTED' }, select: { orderNo: true, items: true, purchaseOrders: { select: { id: true, status: true, items: true } } } },
+    },
+  });
+  if (!lead || !(PO_STAGES as readonly string[]).includes(lead.status)) return;
+  const quotes = lead.quotes.filter((q) => q.orderNo === lead.orderNo);
+  if (!quotes.length) return;
+
+  let stage: (typeof PO_STAGES)[number] = 'PO_SENT';
+  for (const q of quotes) {
+    const lines = quoteLines(q.items as unknown as QuoteRequirement[]);
+    const ordered = orderedQuantities(lines.length, q.purchaseOrders);
+    const allOrdered = lines.every((l, i) => round2(l.quantity - ordered[i]) <= 0);
+    const statuses = q.purchaseOrders.map((p) => p.status);
+    if (!allOrdered || !statuses.length || statuses.some((st) => st === 'DRAFT' || st === 'REJECTED')) {
+      stage = 'CUSTOMER_ACCEPTED';
+      break;
+    }
+    if (statuses.includes('PENDING_ACCOUNTS')) stage = 'PO_PENDING_ACCOUNTS';
+    else if (statuses.includes('CONFIRMED') && stage !== 'PO_PENDING_ACCOUNTS') stage = 'PO_CONFIRMED';
+  }
+  if (stage !== lead.status) await prisma.lead.update({ where: { id: leadId }, data: { status: stage } });
+}
+
+/** Selling (customer price) vs buying (vendor price) for a PO's lines, excl. GST */
+function poMargin(items: unknown) {
+  const lines = items as PoLine[];
+  const selling = round2(lines.reduce((a, l) => a + l.quantity * (l.customerRate ?? 0), 0));
+  const buying = round2(lines.reduce((a, l) => a + l.taxableAmount, 0));
+  const margin = round2(selling - buying);
+  return { selling, buying, margin, marginPct: selling > 0 ? round2((margin / selling) * 100) : null };
 }
 
 export async function getPurchaseOrder(id: string) {
   const po = await prisma.purchaseOrder.findUnique({ where: { id }, include: poInclude });
   if (!po) throw new AppError('Purchase order not found.', 404);
+
+  // the whole deal: every vendor's PO on the same quote, each with its margin
+  const [siblings, quote] = await Promise.all([
+    prisma.purchaseOrder.findMany({
+      where: { quoteId: po.quoteId },
+      select: { id: true, poNumber: true, status: true, items: true, totalAmount: true, vendor: { select: { name: true } } },
+      orderBy: { createdAt: 'asc' },
+    }),
+    prisma.quote.findUnique({ where: { id: po.quoteId }, select: { items: true, subtotal: true } }),
+  ]);
+  const quoteLineList = quoteLines((quote?.items ?? []) as unknown as QuoteRequirement[]);
+  const ordered = orderedQuantities(quoteLineList.length, siblings);
+  const dealPos = siblings.map((s) => ({
+    id: s.id,
+    poNumber: s.poNumber,
+    status: s.status,
+    vendor: s.vendor.name,
+    totalAmount: s.totalAmount,
+    lines: (s.items as unknown as PoLine[]).length,
+    ...poMargin(s.items),
+  }));
+  const dealTotals = {
+    quoteSelling: round2(quote?.subtotal ?? 0), // whole quote, excl. GST
+    ...poMargin(siblings.flatMap((s) => s.items as unknown as PoLine[])),
+    openLines: quoteLineList.filter((l, i) => round2(l.quantity - ordered[i]) > 0).length,
+  };
+
   return {
     ...po,
+    margin: poMargin(po.items),
+    dealPos,
+    dealTotals,
     purchaseInvoices: po.purchaseInvoices.map((b) => ({
       ...b,
       outstanding: outstandingOf(b.totalAmount, b.adjustmentNotes, b.allocations),
@@ -142,27 +269,60 @@ export async function getPurchaseOrder(id: string) {
 // ---------------------------------------------------------------- MSP TL: build & submit
 
 export async function createPurchaseOrder(quoteId: string, input: PoInput, userId: string) {
-  // one PO per quote — a double-click gets "already has PO" instead of a DB error
+  // serialised per quote: two vendors' POs can't both claim the same open quantity
   return withLock(`quote:${quoteId}`, () => createPurchaseOrderLocked(quoteId, input, userId));
+}
+
+/** The picks for a PO, checked against what's still open on the quote */
+function resolvePicks(
+  quoteItems: unknown,
+  pos: { id: string; items: unknown }[],
+  input: Pick<PoInput, 'lines' | 'buyingRates'>,
+  excludePoId?: string
+): PoPick[] {
+  const lines = quoteLines(quoteItems as QuoteRequirement[]);
+  const ordered = orderedQuantities(lines.length, pos, excludePoId);
+  const remaining = lines.map((l, i) => round2(l.quantity - ordered[i]));
+  // older clients send one rate per quote line: every line that's still open
+  const picks: PoPick[] = input.lines
+    ? input.lines
+    : lines
+        .map((_, i) => ({ lineIndex: i, quantity: remaining[i], rate: input.buyingRates?.[i] ?? 0 }))
+        .filter((p) => p.quantity > 0);
+  const picked = picks.filter((p) => p.quantity > 0);
+  if (!picked.length) throw new AppError('Pick at least one line for this vendor.', 400);
+  const seen = new Set<number>();
+  for (const p of picked) {
+    const line = lines[p.lineIndex];
+    if (!line) throw new AppError(`Line ${p.lineIndex + 1} is not on the quote.`, 400);
+    if (seen.has(p.lineIndex)) throw new AppError(`"${line.description}" is picked twice.`, 400);
+    seen.add(p.lineIndex);
+    if (p.quantity > remaining[p.lineIndex] + 1e-9) {
+      throw new AppError(
+        remaining[p.lineIndex] > 0
+          ? `"${line.description}": only ${remaining[p.lineIndex]} ${line.unit} left to order (the rest is on another PO).`
+          : `"${line.description}" is already on another PO.`,
+        400
+      );
+    }
+  }
+  return picked.sort((x, y) => x.lineIndex - y.lineIndex);
 }
 
 async function createPurchaseOrderLocked(quoteId: string, input: PoInput, userId: string) {
   const quote = await prisma.quote.findUnique({
     where: { id: quoteId },
-    include: { lead: true, purchaseOrder: { select: { poNumber: true } } },
+    include: { lead: true, purchaseOrders: { select: { id: true, items: true } } },
   });
   if (!quote) throw new AppError('Quote not found.', 404);
   if (quote.lead.droppedAt) throw new AppError('This lead has been dropped — no further actions allowed.', 400);
   if (quote.status !== 'ACCEPTED') {
     throw new AppError('A PO can only be created after the customer accepts the quote.', 400);
   }
-  if (quote.purchaseOrder) {
-    throw new AppError(`This quote already has PO ${quote.purchaseOrder.poNumber}.`, 400);
-  }
 
   const { gstType } = await resolvePoParty(input.vendorId);
-  const lineCount = quoteLines(quote.items as unknown as QuoteRequirement[]).length;
-  const totals = buildPo(quote.items, input.buyingRates ?? new Array(lineCount).fill(0), gstType);
+  const picks = resolvePicks(quote.items, quote.purchaseOrders, input);
+  const totals = buildPo(quote.items, picks, gstType);
 
   // PO-YYYYMMDD-NNNN (IST day), next after the highest existing — safe after deletes
   const po = await createWithDailyNumber(
@@ -195,23 +355,37 @@ async function createPurchaseOrderLocked(quoteId: string, input: PoInput, userId
   );
 
   await prisma.activityLog.create({
-    data: { leadId: quote.leadId, userId, action: `PO ${po.poNumber} drafted for ${po.vendor.name}` },
+    data: {
+      leadId: quote.leadId,
+      userId,
+      action: `PO ${po.poNumber} drafted for ${po.vendor.name}`,
+      details: `${picks.length} line(s)`,
+    },
   });
+  await refreshLeadPoStage(quote.leadId);
 
   return po;
 }
 
-
-function buildPo(quoteItems: unknown, buyingRates: number[], gstType: 'INTRA' | 'INTER') {
+function buildPo(quoteItems: unknown, picks: PoPick[], gstType: 'INTRA' | 'INTER') {
   try {
-    return computePo(quoteItems as QuoteRequirement[], buyingRates, gstType);
+    return computePoLines(quoteItems as QuoteRequirement[], picks, gstType);
   } catch (err) {
     throw new AppError((err as Error).message, 400);
   }
 }
 
 export async function updatePurchaseOrder(id: string, input: Partial<PoInput>) {
-  const existing = await prisma.purchaseOrder.findUnique({ where: { id }, include: { quote: true } });
+  const head = await prisma.purchaseOrder.findUnique({ where: { id }, select: { quoteId: true } });
+  if (!head) throw new AppError('Purchase order not found.', 404);
+  return withLock(`quote:${head.quoteId}`, () => updatePurchaseOrderLocked(id, input));
+}
+
+async function updatePurchaseOrderLocked(id: string, input: Partial<PoInput>) {
+  const existing = await prisma.purchaseOrder.findUnique({
+    where: { id },
+    include: { quote: { include: { purchaseOrders: { select: { id: true, items: true } } } } },
+  });
   if (!existing) throw new AppError('Purchase order not found.', 404);
   if (existing.status !== 'DRAFT' && existing.status !== 'REJECTED') {
     throw new AppError('Only draft or rejected POs can be edited.', 400);
@@ -224,15 +398,42 @@ export async function updatePurchaseOrder(id: string, input: Partial<PoInput>) {
   if (input.notes !== undefined) data.notes = input.notes || null;
 
   // A vendor change can flip CGST/SGST ↔ IGST, so totals are recomputed on either change
-  if (input.vendorId !== undefined || input.buyingRates !== undefined) {
+  if (input.vendorId !== undefined || input.lines !== undefined || input.buyingRates !== undefined) {
     const vendorId = input.vendorId ?? existing.vendorId;
     const { gstType } = await resolvePoParty(vendorId);
-    const rates = input.buyingRates ?? (existing.items as unknown as PoLine[]).map((l) => l.rate);
-    const totals = buildPo(existing.quote.items, rates, gstType);
+    const current = existing.items as unknown as PoLine[];
+    let picks: PoPick[];
+    if (input.lines) {
+      picks = resolvePicks(existing.quote.items, existing.quote.purchaseOrders, { lines: input.lines }, id);
+    } else {
+      // same lines; rates from buyingRates (one per PO line) or as they are
+      picks = current.map((l, i) => ({
+        lineIndex: l.quoteLineIndex ?? i,
+        quantity: l.quantity,
+        rate: input.buyingRates?.[i] ?? l.rate,
+      }));
+    }
+    const totals = buildPo(existing.quote.items, picks, gstType);
     Object.assign(data, totals, { items: totals.items as unknown as object, vendorId });
   }
 
   return prisma.purchaseOrder.update({ where: { id }, data, include: poInclude });
+}
+
+/** A draft or sent-back PO can be thrown away — its lines go back to "to order" */
+export async function deletePurchaseOrder(id: string, userId: string) {
+  const existing = await prisma.purchaseOrder.findUnique({ where: { id }, include: { purchaseInvoices: { select: { id: true } } } });
+  if (!existing) throw new AppError('Purchase order not found.', 404);
+  if (existing.status !== 'DRAFT' && existing.status !== 'REJECTED') {
+    throw new AppError('Only draft or rejected POs can be deleted.', 400);
+  }
+  if (existing.purchaseInvoices.length) throw new AppError('This PO has vendor invoices — it cannot be deleted.', 400);
+  await prisma.purchaseOrder.delete({ where: { id } });
+  await prisma.activityLog.create({
+    data: { leadId: existing.leadId, userId, action: `PO ${existing.poNumber} deleted` },
+  });
+  await refreshLeadPoStage(existing.leadId);
+  return { id };
 }
 
 export async function submitPurchaseOrder(id: string, userId: string) {
@@ -251,7 +452,7 @@ export async function submitPurchaseOrder(id: string, userId: string) {
     data: { status: 'PENDING_ACCOUNTS', submittedAt: new Date(), rejectionReason: null },
     include: poInclude,
   });
-  await prisma.lead.update({ where: { id: existing.leadId }, data: { status: 'PO_PENDING_ACCOUNTS' } });
+  await refreshLeadPoStage(existing.leadId);
   await prisma.activityLog.create({
     data: { leadId: existing.leadId, userId, action: `PO ${existing.poNumber} sent to Accounts for confirmation` },
   });
@@ -279,7 +480,7 @@ export async function confirmPurchaseOrder(id: string, userId: string) {
     data: { status: 'CONFIRMED', confirmedById: userId, confirmedAt: new Date() },
     include: poInclude,
   });
-  await prisma.lead.update({ where: { id: existing.leadId }, data: { status: 'PO_CONFIRMED' } });
+  await refreshLeadPoStage(existing.leadId);
   await prisma.activityLog.create({
     data: { leadId: existing.leadId, userId, action: `PO ${existing.poNumber} confirmed by Accounts` },
   });
@@ -306,7 +507,7 @@ export async function rejectPurchaseOrder(id: string, userId: string, reason: st
     include: poInclude,
   });
   // Back with MSP TL to fix and resubmit
-  await prisma.lead.update({ where: { id: existing.leadId }, data: { status: 'CUSTOMER_ACCEPTED' } });
+  await refreshLeadPoStage(existing.leadId);
   await prisma.activityLog.create({
     data: { leadId: existing.leadId, userId, action: `PO ${existing.poNumber} rejected by Accounts`, details: reason },
   });
@@ -336,7 +537,7 @@ export async function markPurchaseOrderSent(id: string, userId: string, note?: s
     data: { status: 'SENT_TO_VENDOR', sentById: userId, sentAt: new Date() },
     include: poInclude,
   });
-  await prisma.lead.update({ where: { id: existing.leadId }, data: { status: 'PO_SENT' } });
+  await refreshLeadPoStage(existing.leadId);
 
   await prisma.activityLog.create({
     data: {
@@ -427,6 +628,13 @@ export async function emailPurchaseOrder(
     html,
   });
   const how = `emailed to ${recipient}${result.delivered ? '' : ' — dev mode, not actually sent'}`;
+  await recordEvent('EMAIL', 'EMAIL_SENT', {
+    entityType: 'PurchaseOrder',
+    entityId: po.id,
+    entityLabel: po.poNumber,
+    leadId: po.leadId,
+    meta: { to: recipient, subject: `Purchase Order ${po.poNumber}`, delivered: result.delivered, vendor: po.vendor.name },
+  });
 
   if (po.status === 'CONFIRMED') {
     await markPurchaseOrderSent(id, userId, how);
@@ -519,7 +727,7 @@ async function createPurchaseInvoiceLocked(
     invoiceDate: string;
     dueDate?: string;
     vendorInvoiceNumber?: string;
-    lines: { lineIndex: number; quantity: number }[];
+    lines: { lineIndex: number; quantity: number; rate?: number }[];
     notes?: string;
   },
   userId: string
@@ -552,7 +760,13 @@ async function createPurchaseInvoiceLocked(
     if (duplicate) throw new AppError(`Vendor invoice ${vendorInvoiceNumber} is already recorded as ${duplicate.billNumber}.`, 409);
   }
 
+  for (const l of lines) {
+    if (l.rate !== undefined && !(l.rate > 0)) throw new AppError(`"${allLines[l.lineIndex].description}": enter the rate the vendor billed.`, 400);
+  }
   const calc = invoiceLines(allLines, lines, po.gstType);
+  // billed above the PO's buying rate on any line → Admin approves before it can be paid
+  const above = calc.items.filter((l) => l.poRate !== undefined && l.rate > l.poRate);
+  const needsApproval = above.length > 0;
   const invoiceDate = new Date(input.invoiceDate);
 
   const bill = await createWithFyNumber(
@@ -588,6 +802,7 @@ async function createPurchaseInvoiceLocked(
           igstAmount: calc.igstAmount,
           totalAmount: calc.totalAmount,
           notes: input.notes || null,
+          approvalStatus: needsApproval ? 'PENDING' : 'NOT_NEEDED',
           createdById: userId,
         },
       }),
@@ -599,9 +814,59 @@ async function createPurchaseInvoiceLocked(
       leadId: po.leadId,
       userId,
       action: `Vendor invoice ${bill.billNumber}${vendorInvoiceNumber ? ` (vendor no. ${vendorInvoiceNumber})` : ''} recorded for ${po.poNumber} (${calc.totalAmount})`,
+      ...(needsApproval
+        ? { details: `Billed above the PO rate on ${above.length} line(s) — waiting for Admin approval.` }
+        : {}),
     },
   });
+  if (needsApproval) {
+    const extra = round2(above.reduce((a, l) => a + (l.rate - (l.poRate ?? l.rate)) * l.quantity, 0));
+    await notifyRole('ADMIN', userId, {
+      title: 'Vendor invoice above PO rate',
+      message: `${bill.billNumber} for ${po.poNumber}: billed ₹${extra.toLocaleString('en-IN')} more than the PO (excl. GST) — approve or reject it.`,
+      type: 'VENDOR_BILL_APPROVAL',
+      link: '/accounts?side=vendors&view=bills&status=AWAITING_APPROVAL',
+    });
+  }
   return bill;
+}
+
+/** Admin: accept or turn down a vendor invoice billed above the PO's buying rates */
+export async function decidePurchaseInvoice(id: string, userId: string, approve: boolean, reason?: string) {
+  const bill = await prisma.purchaseInvoice.findUnique({
+    where: { id },
+    include: { purchaseOrder: { select: { leadId: true, poNumber: true } } },
+  });
+  if (!bill) throw new AppError('Vendor bill not found.', 404);
+  if (bill.approvalStatus !== 'PENDING') throw new AppError('This vendor invoice is not waiting for approval.', 400);
+  if (!approve && !reason?.trim()) throw new AppError('Give a reason for rejecting.', 400);
+
+  const updated = await prisma.purchaseInvoice.update({
+    where: { id },
+    data: {
+      approvalStatus: approve ? 'APPROVED' : 'REJECTED',
+      approvalById: userId,
+      approvalAt: new Date(),
+      approvalNote: approve ? null : reason!.trim(),
+    },
+  });
+  await prisma.activityLog.create({
+    data: {
+      leadId: bill.purchaseOrder.leadId,
+      userId,
+      action: `Vendor invoice ${bill.billNumber} ${approve ? 'approved' : 'rejected'} (above PO rate)`,
+      ...(approve ? {} : { details: reason }),
+    },
+  });
+  await notifyUsers([bill.createdById, ...(await activeUserIds('ACCOUNTS'))], userId, {
+    title: approve ? 'Vendor invoice approved' : 'Vendor invoice rejected',
+    message: approve
+      ? `${bill.billNumber} (above the PO rate) is approved — it can be paid now.`
+      : `${bill.billNumber} was rejected: ${reason}. Ask the vendor for a corrected invoice, then delete this one and record the new one.`,
+    type: approve ? 'VENDOR_BILL' : 'PO_REJECTED',
+    link: '/accounts?side=vendors&view=bills',
+  });
+  return updated;
 }
 
 /** Details only — amounts come from the billed lines (corrections: credit/debit note, or delete while unpaid) */

@@ -27,6 +27,9 @@ export const purchaseInvoiceRouter = Router()
   .get('/ready', accounts.readyToBill)
   .post('/', write, accounts.createPurchaseInvoice)
   .put('/:id', write, accounts.updatePurchaseInvoice)
+  // billed above the PO rate → Admin decides
+  .patch('/:id/approve', authorize('ADMIN'), accounts.approvePurchaseInvoice)
+  .patch('/:id/reject', authorize('ADMIN'), accounts.rejectPurchaseInvoice)
   .delete('/:id', write, accounts.deletePurchaseInvoice);
 
 export const noteRouter = Router().use(authenticate).post('/', write, accounts.createNote);

@@ -103,7 +103,7 @@ export const create = asyncHandler(async (req: Request, res: Response) => {
 export const update = asyncHandler(async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const data = updateQuoteSchema.parse(req.body);
-  const quote = await quoteService.updateQuote(id, data);
+  const quote = await quoteService.updateQuote(id, data, { id: req.user!.id, name: req.user!.name });
   sendSuccess(res, access.hideQuoteCosts(req.user!, quote), 'Quote updated');
 });
 

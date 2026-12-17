@@ -12,7 +12,7 @@ import { integrationClientRouter, integrationRouter } from './routes/integration
 import { startReminderJobs } from './services/reminder.service.js';
 import { bootstrapAdmin } from './services/bootstrap.service.js';
 import { startAuditJobs } from './services/audit.service.js';
-import { auditContextMiddleware } from './lib/auditContext.js';
+import { auditContextMiddleware, auditRequestMiddleware } from './lib/auditContext.js';
 import auditRoutes from './routes/audit.routes.js';
 import authRoutes from './routes/auth.routes.js';
 import userRoutes from './routes/user.routes.js';
@@ -48,6 +48,7 @@ app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 // who/where for the system log — after the body parsers (their stream callbacks would lose it)
 app.use(auditContextMiddleware);
+app.use(auditRequestMiddleware); // failed / blocked actions, downloads & exports → system log
 
 // Health check
 app.get('/api/v1/health', (_req, res) => {

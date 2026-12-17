@@ -48,7 +48,7 @@ export async function listReadyToInvoice() {
     },
     include: {
       lead: { select: { id: true, companyName: true, customerGstin: true, customerState: true } },
-      purchaseOrder: { select: { id: true, poNumber: true } },
+      purchaseOrders: { select: { id: true, poNumber: true } },
       salesInvoices: { select: { items: true } },
     },
     orderBy: { acceptedAt: 'asc' },
@@ -223,6 +223,7 @@ async function createSalesInvoiceLocked(
           customerName: quote.lead.companyName,
           customerGstin: quote.lead.customerGstin,
           customerAddress: quote.lead.billingAddress,
+          customerShippingAddress: quote.lead.shippingAddress,
           subtotal: calc.subtotal,
           cgstAmount: calc.cgstAmount,
           sgstAmount: calc.sgstAmount,

@@ -109,7 +109,7 @@ export const listPayments = asyncHandler(async (req: Request, res: Response) => 
 });
 
 export const listPurchaseInvoices = asyncHandler(async (req: Request, res: Response) => {
-  const status = z.enum(['UNPAID', 'PARTIALLY_PAID', 'PAID', 'OVERDUE', 'DUE_SOON']).optional().parse(req.query.status || undefined);
+  const status = z.enum(['UNPAID', 'PARTIALLY_PAID', 'PAID', 'OVERDUE', 'DUE_SOON', 'AWAITING_APPROVAL']).optional().parse(req.query.status || undefined);
   const bills = await paymentService.listPurchaseInvoices(
     { vendorId: (req.query.vendorId as string) || undefined, search: searchParam(req), status },
     pageParams(req) ?? undefined
@@ -131,7 +131,14 @@ const newBillSchema = z.object({
   invoiceDate: dateField,
   dueDate: optionalDate,
   lines: z
-    .array(z.object({ lineIndex: z.number().int().nonnegative(), quantity: z.number().nonnegative() }))
+    .array(
+      z.object({
+        lineIndex: z.number().int().nonnegative(),
+        quantity: z.number().nonnegative(),
+        // the rate the vendor billed; above the PO's buying rate → Admin approves it
+        rate: z.number().positive('Rate must be more than 0').optional(),
+      })
+    )
     .min(1, 'Bill at least one line'),
   notes: optionalText,
 });
@@ -148,6 +155,17 @@ export const createPurchaseInvoice = asyncHandler(async (req: Request, res: Resp
   const { purchaseOrderId, ...input } = newBillSchema.parse(req.body);
   const bill = await poService.createPurchaseInvoice(purchaseOrderId, input, req.user!.id);
   sendCreated(res, bill, `Vendor invoice ${bill.billNumber} recorded`);
+});
+
+/** Admin: approve / reject a vendor invoice billed above the PO rate */
+export const approvePurchaseInvoice = asyncHandler(async (req: Request, res: Response) => {
+  const bill = await poService.decidePurchaseInvoice(String(req.params.id), req.user!.id, true);
+  sendSuccess(res, bill, `Vendor invoice ${bill.billNumber} approved`);
+});
+export const rejectPurchaseInvoice = asyncHandler(async (req: Request, res: Response) => {
+  const { reason } = z.object({ reason: z.string().trim().min(1, 'Give a reason for rejecting') }).parse(req.body);
+  const bill = await poService.decidePurchaseInvoice(String(req.params.id), req.user!.id, false, reason);
+  sendSuccess(res, bill, `Vendor invoice ${bill.billNumber} rejected`);
 });
 
 export const deletePurchaseInvoice = asyncHandler(async (req: Request, res: Response) => {

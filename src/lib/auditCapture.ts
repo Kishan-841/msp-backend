@@ -23,6 +23,8 @@ const CATEGORY: Record<string, string> = {
   CompanySettings: 'SETTINGS',
   IntegrationClient: 'SETTINGS',
   Attachment: 'FILE',
+  QuoteVersion: 'QUOTE',
+  IntegrationRemovedLead: 'SETTINGS',
 };
 
 const WRITES = new Set([
@@ -107,6 +109,10 @@ function entityLabel(model: string, row: Row | null): string | null {
       return pick('originalName') ?? null;
     case 'CompanySettings':
       return 'Company settings';
+    case 'QuoteVersion':
+      return typeof row.version === 'number' ? `Quote version v${row.version}` : 'Quote version';
+    case 'IntegrationRemovedLead':
+      return typeof row.externalRef === 'string' ? `Removed API lead ${row.externalRef}` : 'Removed API lead';
     case 'Meeting':
       return row.meetingDate ? `Meeting ${new Date(row.meetingDate as string).toISOString().slice(0, 10)}` : 'Meeting';
     default:

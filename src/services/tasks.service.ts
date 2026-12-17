@@ -3,7 +3,7 @@ import type { UserRole } from '../generated/prisma/client.js';
 import { leadVisibility, type Actor } from './access.service.js';
 import { outstandingOf } from './balance.service.js';
 import { listReadyToInvoice } from './sales.service.js';
-import { listReadyToBill } from './purchaseOrder.service.js';
+import { listQuotesReadyForPo, listReadyToBill } from './purchaseOrder.service.js';
 import { dueCount } from './followup.service.js';
 import { vendorDuesCount } from './vendorDues.service.js';
 
@@ -30,6 +30,7 @@ export type TaskKey =
   | 'posToBill' // Accounts: PO sent, vendor invoice not (fully) recorded
   | 'billsToPay' // Accounts: vendor bills with balance
   | 'vendorPaymentsDue' // Admin / Accounts: unpaid vendor bills due within 10 days or overdue
+  | 'billsToApprove' // Admin: vendor invoices billed above the PO rate
   | 'dealsToInvoice' // Accounts: customer can be invoiced
   | 'invoicesUnpaid' // Accounts: customer invoices with balance
   | 'followUpsDue'; // quote sent 3+ days ago / customer invoice overdue, not snoozed // Accounts: customer invoices with balance
@@ -37,6 +38,7 @@ export type TaskKey =
 const ROLE_TASKS: Record<UserRole, TaskKey[]> = {
   ADMIN: [
     'quotesToApprove',
+    'billsToApprove',
     'toCategorize',
     'toAssign',
     'quoteRequests',
@@ -111,7 +113,8 @@ export async function getTaskCounts(actor: Actor) {
     count('quotesToApprove', () => prisma.quote.count({ where: { status: 'SUBMITTED', lead } })),
     count('quotesToSend', () => prisma.quote.count({ where: { status: 'APPROVED', lead: mine } })),
     count('awaitingAcceptance', () => prisma.quote.count({ where: { status: 'SENT', lead: mine } })),
-    count('readyForPo', () => prisma.quote.count({ where: { status: 'ACCEPTED', purchaseOrder: null, lead } })),
+    // accepted quotes with lines not yet on a PO (a quote can need several vendors' POs)
+    count('readyForPo', async () => (await listQuotesReadyForPo(actor.id, actor.role)).length),
     count('posToFix', () =>
       prisma.purchaseOrder.count({ where: { status: { in: ['DRAFT', 'REJECTED'] }, lead } })
     ),
@@ -120,13 +123,15 @@ export async function getTaskCounts(actor: Actor) {
     count('posToBill', async () => (await listReadyToBill()).length),
     count('billsToPay', async () => {
       const bills = await prisma.purchaseInvoice.findMany({
-        where: { paymentStatus: { not: 'PAID' } },
+        // waiting for / turned down at approval → not payable yet
+        where: { paymentStatus: { not: 'PAID' }, approvalStatus: { in: ['NOT_NEEDED', 'APPROVED'] } },
         select: { totalAmount: true, adjustmentNotes: { select: { kind: true, totalAmount: true } }, allocations: { select: { amount: true } } },
       });
       return bills.filter((b) => outstandingOf(b.totalAmount, b.adjustmentNotes, b.allocations) > 0).length;
     }),
     count('dealsToInvoice', async () => (await listReadyToInvoice()).length),
     count('vendorPaymentsDue', () => vendorDuesCount()),
+    count('billsToApprove', () => prisma.purchaseInvoice.count({ where: { approvalStatus: 'PENDING' } })),
     count('followUpsDue', () => dueCount(actor)),
     count('invoicesUnpaid', () =>
       prisma.salesInvoice.count({ where: { paymentStatus: { not: 'PAID' }, lead: leadVisibility(actor) } })

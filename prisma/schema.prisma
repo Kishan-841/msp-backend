@@ -155,6 +155,8 @@ model Lead {
   customerGstin  String?
   customerState  String? // GST state code, e.g. "27" (Maharashtra)
   billingAddress String?
+  shippingAddress String? // where the goods / services are delivered — required on new leads
+  generatedBy    String?  // who brought the lead in (a person or source, free text)
 
   createdById   String
   createdBy     User         @relation("CreatedLeads", fields: [createdById], references: [id])
@@ -225,6 +227,8 @@ model Quote {
   createdBy    User        @relation("CreatedQuotes", fields: [createdById], references: [id])
   orderNo          Int          @default(1) // which order of the lead this quote belongs to
   quoteNumber  String      @unique
+  version      Int         @default(1) // current revision (v1, v2, …) — history in QuoteVersion
+  versions     QuoteVersion[]
   // Requirement[] — see QuoteRequirement in quote.service.ts
   items        Json
   subtotal     Float       @default(0) // before GST
@@ -243,7 +247,7 @@ model Quote {
   customerPoNumber String?
   customerPoDate   DateTime?
   acceptanceNote   String?
-  purchaseOrder    PurchaseOrder?
+  purchaseOrders   PurchaseOrder[] // one per vendor — the quote's lines can be split across vendors
   salesInvoices    SalesInvoice[]
   notes        String?
   // Follow-up with the customer (history is in the lead's activity log)
@@ -329,7 +333,7 @@ model CompanySettings {
 model PurchaseOrder {
   id            String              @id @default(uuid())
   poNumber      String              @unique // PO-YYYYMMDD-NNNN
-  quoteId       String              @unique
+  quoteId       String              // several POs per quote (different vendors)
   quote         Quote               @relation(fields: [quoteId], references: [id])
   leadId        String
   lead          Lead                @relation(fields: [leadId], references: [id])
@@ -365,6 +369,8 @@ model PurchaseOrder {
 
   createdAt     DateTime            @default(now())
   updatedAt     DateTime            @updatedAt
+
+  @@index([quoteId])
 }
 
 // Vendor's bill against our PO
@@ -386,6 +392,12 @@ model PurchaseInvoice {
   igstAmount          Float         @default(0)
   totalAmount         Float
   paymentStatus       PaymentStatus @default(UNPAID)
+  // Billed above the PO's buying rate → Admin approves before it can be paid.
+  // NOT_NEEDED (at or below PO rates) | PENDING | APPROVED | REJECTED
+  approvalStatus      String        @default("NOT_NEEDED")
+  approvalById        String?
+  approvalAt          DateTime?
+  approvalNote        String?       // reason when rejected
   notes               String?
   createdById         String
   createdBy           User          @relation(fields: [createdById], references: [id])
@@ -429,6 +441,7 @@ model SalesInvoice {
   customerName   String
   customerGstin  String?
   customerAddress String?
+  customerShippingAddress String? // snapshot of the lead's shipping address ("Ship to")
   subtotal       Float
   cgstAmount     Float         @default(0)
   sgstAmount     Float         @default(0)
@@ -604,4 +617,25 @@ model AuditLog {
   @@index([entityType, entityId])
   @@index([actorId, createdAt])
   @@index([category, createdAt])
+}
+
+// Every saved revision of a quote (v1, v2, …) — a full snapshot plus what changed and who
+// changed it. Quotes can be revised until the customer accepts them.
+model QuoteVersion {
+  id            String       @id @default(uuid())
+  quoteId       String
+  quote         Quote        @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  version       Int
+  items         Json         // requirements → items / services, as on the quote
+  subtotal      Float
+  gstAmount     Float
+  totalAmount   Float
+  notes         String?
+  statusBefore  QuoteStatus? // the quote's status when it was revised (null for v1)
+  changes       Json         // QuoteChange[] — see utils/quoteDiff.ts
+  changedById   String?
+  changedByName String
+  createdAt     DateTime     @default(now())
+
+  @@unique([quoteId, version])
 }

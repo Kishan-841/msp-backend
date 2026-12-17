@@ -90,10 +90,17 @@ export const assertSalesInvoiceAccess = async (actor: Actor, id: string) =>
 /** Attachments inherit access from the record they're attached to */
 export async function assertAttachmentEntityAccess(
   actor: Actor,
-  entityType: 'QUOTE_ACCEPTANCE' | 'PURCHASE_ORDER' | 'PURCHASE_INVOICE',
+  entityType: 'QUOTE_ACCEPTANCE' | 'PURCHASE_ORDER' | 'PURCHASE_INVOICE' | 'VENDOR',
   entityId: string,
   action: 'view' | 'upload'
 ) {
+  // vendor documents: whoever manages vendors (Admin / MSP TL / Accounts); Sales never sees them
+  if (entityType === 'VENDOR') {
+    if (actor.role !== 'ADMIN' && actor.role !== 'MSP_TL' && actor.role !== 'ACCOUNTS') throw new AppError('Not found.', 404);
+    const vendor = await prisma.vendor.findUnique({ where: { id: entityId }, select: { id: true } });
+    if (!vendor) throw new AppError('Not found.', 404);
+    return vendor;
+  }
   if (entityType === 'QUOTE_ACCEPTANCE') {
     // proof of acceptance is uploaded by the Sales person who recorded it
     return assertQuoteAccess(actor, entityId, action === 'upload' ? 'sales' : 'view');
@@ -128,12 +135,20 @@ export function hideQuoteCosts<T>(actor: Actor, quote: T): T {
     const { buyingPrice: _b, ...rest } = l;
     return rest;
   };
-  const items = (q.items as { items?: Record<string, unknown>[]; services?: Record<string, unknown>[] }[]).map((r) => ({
-    ...r,
-    items: (r.items ?? []).map(strip),
-    services: (r.services ?? []).map(strip),
-  }));
-  return { ...(quote as object), items } as T;
+  type Reqs = { items?: Record<string, unknown>[]; services?: Record<string, unknown>[] }[];
+  const stripReqs = (reqs: Reqs) =>
+    reqs.map((r) => ({ ...r, items: (r.items ?? []).map(strip), services: (r.services ?? []).map(strip) }));
+  const out: Record<string, unknown> = { ...(quote as object), items: stripReqs(q.items as Reqs) };
+  // revision history: each version's lines, and buying-price changes, are internal too
+  const versions = (quote as { versions?: unknown }).versions;
+  if (Array.isArray(versions)) {
+    out.versions = versions.map((v: Record<string, unknown>) => ({
+      ...v,
+      items: Array.isArray(v.items) ? stripReqs(v.items as Reqs) : v.items,
+      changes: Array.isArray(v.changes) ? (v.changes as { internal?: boolean }[]).filter((c) => !c.internal) : v.changes,
+    }));
+  }
+  return out as T;
 }
 
 /** Trims a lead (as returned by getLeadById / quote.lead) for roles that may not see Sales detail */

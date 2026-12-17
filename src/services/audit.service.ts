@@ -40,6 +40,45 @@ export async function recordAuthEvent(
   }
 }
 
+/**
+ * Anything that isn't a record change or a sign-in: emails sent, downloads / exports, failed or
+ * blocked attempts. Who / IP / browser come from the request context. Never throws.
+ */
+export async function recordEvent(
+  category: 'EMAIL' | 'EXPORT' | 'API',
+  action: string,
+  data: {
+    entityType?: string | null;
+    entityId?: string | null;
+    entityLabel?: string | null;
+    leadId?: string | null;
+    meta?: Record<string, unknown>;
+  } = {}
+) {
+  const ctx = auditContext();
+  try {
+    await basePrisma.auditLog.create({
+      data: {
+        category,
+        action,
+        actorId: ctx?.actor?.id ?? null,
+        actorName: ctx?.actor?.name ?? 'System',
+        actorEmail: ctx?.actor?.email ?? null,
+        actorRole: ctx?.actor?.role ?? 'SYSTEM',
+        entityType: data.entityType ?? null,
+        entityId: data.entityId ?? null,
+        entityLabel: data.entityLabel ?? null,
+        leadId: data.leadId ?? null,
+        meta: data.meta as object | undefined,
+        ip: ctx?.ip ?? null,
+        userAgent: ctx?.userAgent ?? null,
+      },
+    });
+  } catch (err) {
+    console.error('Audit log write failed', err);
+  }
+}
+
 export interface AuditFilters {
   search?: string;
   category?: string;

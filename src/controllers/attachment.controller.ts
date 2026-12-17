@@ -41,7 +41,7 @@ export const download = asyncHandler(async (req: Request, res: Response) => {
   const { attachment, filePath } = await attachmentService.getAttachmentFile(String(req.params.id));
   await assertAttachmentEntityAccess(
     req.user!,
-    attachment.entityType as 'QUOTE_ACCEPTANCE' | 'PURCHASE_ORDER' | 'PURCHASE_INVOICE',
+    attachment.entityType as attachmentService.EntityType,
     attachment.entityId,
     'view'
   );
@@ -54,7 +54,7 @@ export const remove = asyncHandler(async (req: Request, res: Response) => {
   const { attachment } = await attachmentService.getAttachmentFile(String(req.params.id));
   await assertAttachmentEntityAccess(
     req.user!,
-    attachment.entityType as 'QUOTE_ACCEPTANCE' | 'PURCHASE_ORDER' | 'PURCHASE_INVOICE',
+    attachment.entityType as attachmentService.EntityType,
     attachment.entityId,
     'view'
   );
