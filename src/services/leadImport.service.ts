@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import { prisma } from '../lib/prisma.js';
 import { withLock } from '../lib/lock.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -214,7 +215,33 @@ const phone10 = (s: string) => {
 };
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// An .xlsx is a zip: a small upload can unpack to gigabytes ("zip bomb"). The zip's table of
+// contents says how big each part unpacks to — check it before anything is decompressed.
+const MAX_UNPACKED = 40 * 1024 * 1024; // a 1,000-row sheet is well under 2 MB unpacked
+const MAX_PARTS = 200;
+
+async function assertSafeXlsx(file: Buffer) {
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(file); // reads the directory only; entries stay compressed
+  } catch {
+    throw new AppError("That doesn't look like an Excel (.xlsx) file — download the template and fill it in.", 400);
+  }
+  const parts = Object.values(zip.files).filter((f) => !f.dir);
+  if (parts.length > MAX_PARTS) throw new AppError('This Excel file has too many parts — use the template.', 400);
+  let total = 0;
+  for (const part of parts) {
+    // JSZip keeps the declared size from the zip's central directory here
+    const size = (part as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0;
+    total += size;
+    if (size > MAX_UNPACKED || total > MAX_UNPACKED) {
+      throw new AppError('This file is too large once unpacked — use the template with at most 1,000 leads.', 400);
+    }
+  }
+}
+
 async function readRows(file: Buffer): Promise<Record<Key, string>[] & { rowNumbers?: number[] }> {
+  await assertSafeXlsx(file);
   const wb = new ExcelJS.Workbook();
   try {
     await wb.xlsx.load(file as unknown as ArrayBuffer);
