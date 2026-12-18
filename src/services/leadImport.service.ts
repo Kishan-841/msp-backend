@@ -215,36 +215,61 @@ const phone10 = (s: string) => {
 };
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// An .xlsx is a zip: a small upload can unpack to gigabytes ("zip bomb"). The zip's table of
-// contents says how big each part unpacks to — check it before anything is decompressed.
+// An .xlsx is a zip: a small upload can unpack to gigabytes ("zip bomb"), and the sizes a zip
+// declares can lie. So every part is unpacked here with a running count of the bytes actually
+// produced — stopping as soon as the total passes the limit — and ExcelJS only ever reads a
+// fresh, uncompressed copy of exactly those checked bytes.
 const MAX_UNPACKED = 40 * 1024 * 1024; // a 1,000-row sheet is well under 2 MB unpacked
 const MAX_PARTS = 200;
+const TOO_BIG = 'This file is too large once unpacked — use the template with at most 1,000 leads.';
 
-async function assertSafeXlsx(file: Buffer) {
+async function vettedXlsx(file: Buffer): Promise<Buffer> {
   let zip: JSZip;
   try {
-    zip = await JSZip.loadAsync(file); // reads the directory only; entries stay compressed
+    zip = await JSZip.loadAsync(file); // reads the directory; parts stay compressed until asked for
   } catch {
     throw new AppError("That doesn't look like an Excel (.xlsx) file — download the template and fill it in.", 400);
   }
   const parts = Object.values(zip.files).filter((f) => !f.dir);
   if (parts.length > MAX_PARTS) throw new AppError('This Excel file has too many parts — use the template.', 400);
+
+  const clean = new JSZip();
   let total = 0;
   for (const part of parts) {
-    // JSZip keeps the declared size from the zip's central directory here
-    const size = (part as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0;
-    total += size;
-    if (size > MAX_UNPACKED || total > MAX_UNPACKED) {
-      throw new AppError('This file is too large once unpacked — use the template with at most 1,000 leads.', 400);
-    }
+    const chunks: Buffer[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const stream = part.nodeStream('nodebuffer');
+      let done = false;
+      const fail = (err: AppError) => {
+        if (done) return;
+        done = true;
+        stream.pause();
+        reject(err);
+      };
+      stream.on('data', (chunk: Buffer) => {
+        if (done) return;
+        total += chunk.length;
+        if (total > MAX_UNPACKED) return fail(new AppError(TOO_BIG, 400));
+        chunks.push(chunk);
+      });
+      stream.on('error', () => fail(new AppError('The Excel file is damaged — save it again and re-upload.', 400)));
+      stream.on('end', () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      });
+    });
+    clean.file(part.name, Buffer.concat(chunks));
   }
+  return clean.generateAsync({ type: 'nodebuffer', compression: 'STORE' }); // already-measured bytes only
 }
 
 async function readRows(file: Buffer): Promise<Record<Key, string>[] & { rowNumbers?: number[] }> {
-  await assertSafeXlsx(file);
+  const safe = await vettedXlsx(file);
   const wb = new ExcelJS.Workbook();
   try {
-    await wb.xlsx.load(file as unknown as ArrayBuffer);
+    await wb.xlsx.load(safe as unknown as ArrayBuffer);
   } catch {
     throw new AppError("That doesn't look like an Excel (.xlsx) file — download the template and fill it in.", 400);
   }
