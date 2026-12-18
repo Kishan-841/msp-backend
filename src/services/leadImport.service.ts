@@ -35,7 +35,7 @@ const COLUMNS: { key: Key; header: string; required: boolean; width: number; hel
   { key: 'contactPerson', header: 'Contact person', required: true, width: 22, help: 'Who we talk to', example: 'Rahul Mehta' },
   { key: 'phone', header: 'Phone', required: true, width: 14, help: '10-digit mobile / phone (+91 or 0 in front is fine)', example: '9876543210' },
   { key: 'email', header: 'Email', required: true, width: 28, help: "The contact's email", example: 'rahul@urbannest.in' },
-  { key: 'customerGstin', header: 'GSTIN', required: true, width: 18, help: '15 characters; the state is taken from it', example: '27AAPFU0939F1ZV' },
+  { key: 'customerGstin', header: 'GSTIN', required: false, width: 18, help: '15 characters; the state is taken from it. Optional now — needed later, before the customer accepts the quote', example: '27AAPFU0939F1ZV' },
   { key: 'billingAddress', header: 'Billing address', required: true, width: 36, help: 'As on their GST registration', example: '12 MG Road, Pune 411001' },
   { key: 'shippingAddress', header: 'Shipping address', required: false, width: 36, help: 'Where goods are delivered — leave empty if same as billing', example: '' },
   { key: 'assignedTo', header: 'Assigned to (email)', required: true, width: 28, help: 'Login email of an active Sales user or MSP TL — the lead lands in their To Call list', example: 'sales1@email.com' },
@@ -336,7 +336,6 @@ export async function checkFile(file: Buffer, actor: { id: string; role: UserRol
     need('contactPerson', 'Contact person');
     need('phone', 'Phone');
     need('email', 'Email');
-    need('customerGstin', 'GSTIN');
     need('billingAddress', 'Billing address');
     need('assignedTo', 'Assigned to');
 

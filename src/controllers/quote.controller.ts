@@ -1,3 +1,4 @@
+import { optionalGstinField } from '../utils/gst.js';
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../middleware/asyncHandler.js';
@@ -55,6 +56,8 @@ const markSentSchema = z.object({
 });
 
 const markAcceptedSchema = z.object({
+  // the customer's GSTIN, when the lead doesn't have it yet — required before acceptance
+  customerGstin: optionalGstinField,
   customerPoNumber: z.string().trim().optional(),
   customerPoDate: z.string().trim().optional(),
   note: z.string().trim().optional(),

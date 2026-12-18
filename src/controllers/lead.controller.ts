@@ -4,7 +4,7 @@ import { asyncHandler } from '../middleware/asyncHandler.js';
 import { clampLimit } from '../utils/paginate.js';
 import { sendSuccess, sendCreated } from '../utils/ApiResponse.js';
 import * as leadService from '../services/lead.service.js';
-import { optionalGstinField, optionalStateField, isValidGstin } from '../utils/gst.js';
+import { optionalGstinField, optionalStateField } from '../utils/gst.js';
 import * as access from '../services/access.service.js';
 
 const LeadCategoryEnum = z.enum(['HARDWARE', 'SOFTWARE']);
@@ -40,14 +40,11 @@ const createLeadSchema = z.object({
   notes: z.string().optional(),
   category: LeadCategoryEnum.optional(),
   subcategory: subcategoriesField.optional(),
-  // required on every new lead entered here (leads from the integration API may arrive without them)
-  customerGstin: z
-    .string({ error: 'Customer GSTIN is required' })
-    .trim()
-    .toUpperCase()
-    .min(1, 'Customer GSTIN is required')
-    .refine(isValidGstin, 'Invalid GSTIN (e.g. 27ABCDE1234F1Z5)'),
+  // GSTIN is optional when the lead comes in — it's required later, before the customer's
+  // acceptance is recorded (markQuoteAccepted), because the PO and tax invoice need it
+  customerGstin: optionalGstinField,
   customerState: optionalStateField,
+  // addresses are required on every new lead entered here (API leads may arrive without them)
   billingAddress: z.string({ error: 'Billing address is required' }).trim().min(1, 'Billing address is required'),
   shippingAddress: z.string({ error: 'Shipping address is required' }).trim().min(1, 'Shipping address is required'),
   generatedBy: z.string().trim().max(120, 'At most 120 characters').optional(), // who brought the lead in

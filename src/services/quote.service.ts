@@ -10,6 +10,7 @@ import { assertLeadOpen, leadVisibility } from './access.service.js';
 import { computeQuoteTotals, type QuoteRequirement, type QuoteRequirementInput } from '../utils/quoteCalc.js';
 import { diffQuote } from '../utils/quoteDiff.js';
 import { recordEvent } from './audit.service.js';
+import { resolveGstDetails } from '../utils/gst.js';
 
 const userSelect = {
   id: true,
@@ -608,16 +609,32 @@ export async function markQuoteSent(id: string, userId: string, note?: string) {
 export async function markQuoteAccepted(
   id: string,
   userId: string,
-  data: { customerPoNumber?: string; customerPoDate?: string; note?: string }
+  data: { customerGstin?: string; customerPoNumber?: string; customerPoDate?: string; note?: string }
 ) {
   const existing = await prisma.quote.findUnique({
     where: { id },
-    include: { lead: { select: { companyName: true } } },
+    include: { lead: { select: { companyName: true, customerGstin: true } } },
   });
   if (!existing) throw new AppError('Quote not found.', 404);
   await assertLeadOpen(existing.leadId);
   if (existing.status !== 'SENT') {
     throw new AppError('Only quotes sent to the customer can be marked accepted.', 400);
+  }
+  // GSTIN is optional when a lead is created but required from here on: the vendor PO's GST
+  // split and the customer's tax invoice depend on it. It can be given in this same request.
+  const newGstin = data.customerGstin?.trim().toUpperCase();
+  if (!existing.lead.customerGstin && !newGstin) {
+    throw new AppError(
+      `Add the customer's GSTIN for ${existing.lead.companyName} before marking the quote accepted.`,
+      400
+    );
+  }
+  if (newGstin && newGstin !== existing.lead.customerGstin) {
+    const gst = resolveGstDetails(newGstin, null);
+    await prisma.lead.update({
+      where: { id: existing.leadId },
+      data: { customerGstin: gst.gstin, customerState: gst.state },
+    });
   }
 
   const quote = await prisma.quote.update({
