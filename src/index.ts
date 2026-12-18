@@ -31,6 +31,8 @@ import {
   purchaseInvoiceRouter,
 } from './routes/accounts.routes.js';
 import materialRoutes from './routes/material.routes.js';
+import catalogRoutes from './routes/catalog.routes.js';
+import { syncCatalog } from './services/catalog.service.js';
 import vendorRoutes from './routes/vendor.routes.js';
 import settingsRoutes from './routes/settings.routes.js';
 import dashboardRoutes from './routes/dashboard.routes.js';
@@ -81,6 +83,7 @@ app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/dashboard', dashboardRoutes);
 app.use('/api/v1/vendors', vendorRoutes);
 app.use('/api/v1/materials', materialRoutes);
+app.use('/api/v1/catalog', catalogRoutes);
 app.use('/api/v1/purchase-orders', purchaseOrderRoutes);
 app.use('/api/v1/invoices', salesInvoiceRouter);
 app.use('/api/v1/payments', paymentRouter);
@@ -103,6 +106,7 @@ const server = app.listen(config.port, () => {
   initSocket(server);
   startReminderJobs();
   startAuditJobs();
+  syncCatalog().catch((err) => console.error('Catalogue sync failed', err));
   bootstrapAdmin().catch((err) => console.error('Admin bootstrap failed', err));
 });
 

@@ -11,6 +11,8 @@ export interface QuoteItemInput {
   gstPercent: number;
   /** Our expected cost per unit, excl. GST — internal (MSP TL / Admin), never on customer documents */
   buyingPrice?: number;
+  /** the catalogue model this line came from (Sales' requirement) — gives the brand for reports */
+  materialId?: string;
 }
 
 export interface QuoteServiceInput {

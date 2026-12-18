@@ -529,13 +529,20 @@ model AdjustmentNote {
 
 // Material catalogue: category → product (e.g. Firewall, from frontend lib/categories.ts) → item.
 // Items are added by users while picking a requirement and reused from a dropdown afterwards.
+// A model in the product catalogue: Category → Product type → Brand → Model
+// (e.g. Hardware → Access Point → TP-Link → EAP225). `product` / `brand` keep the names in
+// text too (requirements and older code read them); productTypeId / brandId are the links.
 model Material {
-  id          String       @id @default(uuid())
-  category    LeadCategory
-  product     String       // e.g. "Firewall"
-  name        String       // e.g. "Fortinet FortiGate 60F"
-  brand       String?      // e.g. "Fortinet"
-  isActive    Boolean      @default(true)
+  id            String       @id @default(uuid())
+  category      LeadCategory
+  product       String       // product type name, e.g. "Firewall"
+  name          String       // the model, e.g. "Fortinet FortiGate 60F"
+  brand         String?      // brand name, e.g. "Fortinet"
+  productTypeId String?
+  productType   ProductType? @relation(fields: [productTypeId], references: [id])
+  brandId       String?
+  brandRef      Brand?       @relation(fields: [brandId], references: [id])
+  isActive      Boolean      @default(true)
   createdById String
   createdBy   User         @relation(fields: [createdById], references: [id])
   createdAt   DateTime     @default(now())
@@ -638,4 +645,29 @@ model QuoteVersion {
   createdAt     DateTime     @default(now())
 
   @@unique([quoteId, version])
+}
+
+// Product types under a category (Hardware → Firewall, Access Point …; Software → Cloud).
+// Managed on the Products page (Admin / MSP TL); leads store the names in `subcategory`.
+model ProductType {
+  id        String       @id @default(uuid())
+  category  LeadCategory
+  name      String       @unique
+  isActive  Boolean      @default(true)
+  sortOrder Int          @default(0)
+  models    Material[]
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@index([category, sortOrder])
+}
+
+// Brands (TP-Link, Fortinet …) — one brand has models under any product type
+model Brand {
+  id        String     @id @default(uuid())
+  name      String     @unique
+  isActive  Boolean    @default(true)
+  models    Material[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
 }

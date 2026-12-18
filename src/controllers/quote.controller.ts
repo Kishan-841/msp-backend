@@ -15,6 +15,7 @@ const quoteItemSchema = z.object({
   unitPrice: z.number().nonnegative('Price must be non-negative'),
   gstPercent: z.number().min(0).max(100),
   buyingPrice: z.number().nonnegative('Buying price must be non-negative').optional(), // internal
+  materialId: z.uuid().optional(), // catalogue model (brand reports)
 });
 
 const quoteServiceSchema = z.object({
