@@ -17,6 +17,7 @@ import auditRoutes from './routes/audit.routes.js';
 import authRoutes from './routes/auth.routes.js';
 import userRoutes from './routes/user.routes.js';
 import leadRoutes from './routes/lead.routes.js';
+import leadImportRoutes from './routes/leadImport.routes.js';
 import meetingRoutes from './routes/meeting.routes.js';
 import quoteRoutes from './routes/quote.routes.js';
 import notificationRoutes from './routes/notification.routes.js';
@@ -72,6 +73,7 @@ app.use((req, res, next) => {
 
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/users', userRoutes);
+app.use('/api/v1/leads/import', leadImportRoutes); // before /leads/:id
 app.use('/api/v1/leads', leadRoutes);
 app.use('/api/v1/meetings', meetingRoutes);
 app.use('/api/v1/quotes', quoteRoutes);
